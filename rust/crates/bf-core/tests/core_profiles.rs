@@ -277,12 +277,7 @@ async fn launch_options_checked() {
 async fn launch_looks_up_proxy_ip_for_webrtc() {
     let env = env().await;
     *env.hooks.check.lock().unwrap() = ok_check("198.51.100.3", "DE", "Europe/Berlin");
-    let x = env
-        .core
-        .store()
-        .lock()
-        .create_proxy(NewProxyRow { protocol: ProxyProtocol::Http, host: "proxy.example".into(), port: 8080, username: Some("u".into()), password_encrypted: Some("enc:p".into()) })
-        .unwrap();
+    let x = env.core.create_proxy(&json!({ "protocol": "http", "host": "proxy.example", "port": 8080, "username": "u", "password": "p" })).unwrap();
     let p = env.core.create_profile(&json!({ "name": "a", "proxyId": x.id })).unwrap();
     env.core.launch(&p.id, None).await.unwrap();
     let checked = env.hooks.checked.lock().unwrap().clone();

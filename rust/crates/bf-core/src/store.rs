@@ -243,6 +243,13 @@ fn real(v: Option<f64>) -> Value {
 }
 
 impl StoreGuard<'_> {
+    /// Chạy SQL tuỳ ý (chỉ cho test, ví dụ tạo trigger giả lập lỗi ghi).
+    #[doc(hidden)]
+    pub fn execute_batch_for_test(&self, sql: &str) -> Result<()> {
+        self.conn.execute_batch(sql)?;
+        Ok(())
+    }
+
     /// Chạy f trong một transaction. Không được gọi lồng nhau.
     pub fn transaction<T>(&self, f: impl FnOnce(&StoreGuard) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN")?;
