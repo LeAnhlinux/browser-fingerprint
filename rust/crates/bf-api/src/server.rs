@@ -2,7 +2,7 @@
 use crate::token::DEFAULT_PORT;
 use async_trait::async_trait;
 use bf_core::error::CoreError;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response, StatusCode};
 use serde_json::{json, Value};
@@ -15,8 +15,6 @@ use tokio::task::JoinSet;
 // Cố định: không có tuỳ chọn nào để nghe trên địa chỉ khác.
 const HOST: &str = "127.0.0.1";
 const MAX_BODY: usize = 6_000_000;
-// Task 3 dùng khi thêm các route.
-#[allow(dead_code)]
 pub(crate) const NEED_OBJECT: &str = "Thân yêu cầu phải là một đối tượng JSON";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +65,8 @@ pub struct ApiServerOptions {
     pub on_error: Option<Arc<dyn Fn(ErrorInfo) + Send + Sync>>,
 }
 
+/// Máy chủ đang chạy. Thả (drop) mà không gọi `close()` cũng dừng máy chủ: kênh dừng bị đóng nên vòng nhận kết nối thoát,
+/// nhưng `close()` còn chờ cho tới khi mọi kết nối đã đóng hẳn.
 pub struct ApiServer {
     pub port: u16,
     pub address: String,
@@ -128,15 +128,12 @@ fn send(status: u16, body: &Value) -> Response<Full<Bytes>> {
     b.body(Full::new(Bytes::from(data))).expect("response hợp lệ")
 }
 
-// Các trường được Task 3 dùng khi thêm các route.
-#[allow(dead_code)]
 pub(crate) struct Ctx {
     pub id: String,
     pub query: Vec<(String, String)>,
     pub body: Option<Value>,
 }
 
-#[allow(dead_code)]
 impl Ctx {
     /// Như URLSearchParams.get: giá trị đầu tiên của khoá.
     pub fn query(&self, k: &str) -> Option<&str> {
@@ -177,10 +174,50 @@ impl Route {
 
 pub(crate) const ROUTES: &[Route] = &[
     Route { method: "GET", pattern: "info", status: 200 },
-    // Task 3 thêm các route còn lại, đúng thứ tự của buildRoutes trong server.ts.
+    Route { method: "GET", pattern: "profiles", status: 200 },
+    Route { method: "POST", pattern: "profiles", status: 201 },
+    Route { method: "GET", pattern: "profiles/{id}", status: 200 },
+    Route { method: "PATCH", pattern: "profiles/{id}", status: 200 },
+    Route { method: "DELETE", pattern: "profiles/{id}", status: 200 },
+    Route { method: "POST", pattern: "profiles/{id}/start", status: 200 },
+    Route { method: "POST", pattern: "profiles/{id}/fingerprint/measure", status: 200 },
+    Route { method: "POST", pattern: "profiles/{id}/fingerprint/regenerate", status: 200 },
+    Route { method: "POST", pattern: "profiles/{id}/stop", status: 200 },
+    Route { method: "GET", pattern: "profiles/{id}/cookies", status: 200 },
+    Route { method: "POST", pattern: "profiles/{id}/cookies", status: 200 },
+    Route { method: "GET", pattern: "groups", status: 200 },
+    Route { method: "GET", pattern: "proxies", status: 200 },
+    Route { method: "POST", pattern: "proxies/{id}/check", status: 200 },
+    Route { method: "GET", pattern: "captcha/balance", status: 200 },
+    Route { method: "POST", pattern: "captcha/solve", status: 200 },
 ];
 
-async fn run_route(core: &Arc<dyn ApiCore>, r: &Route, _ctx: Ctx) -> Result<Value, Fail> {
+const PROFILE_FIELDS: [&str; 15] = [
+    "name", "groupId", "notes", "platform", "platformVersion", "brand", "hardwareConcurrency",
+    "screenWidth", "screenHeight", "screenScale", "lang", "acceptLang", "timezone", "proxyId", "extensionIds",
+];
+
+fn profile_fields(body: Option<Value>) -> Result<Value, Fail> {
+    let Some(Value::Object(o)) = body else { return Err(http_err(400, NEED_OBJECT)) };
+    if let Some(k) = o.keys().find(|k| !PROFILE_FIELDS.contains(&k.as_str())) {
+        let short: String = k.chars().take(50).collect();
+        return Err(http_err(400, format!("Trường không được hỗ trợ: {short}")));
+    }
+    Ok(Value::Object(o))
+}
+
+fn id_of(v: &Value) -> String {
+    v.get("id").and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// Dạng `RegExp.source` của Node cho route, ví dụ `^\/v1\/profiles\/([^\/]+)$`.
+fn route_source(pattern: &str) -> String {
+    let parts: Vec<&str> = pattern.split('/').map(|p| if p == "{id}" { "([^\\/]+)" } else { p }).collect();
+    format!("^\\/v1\\/{}$", parts.join("\\/"))
+}
+
+async fn run_route(core: &Arc<dyn ApiCore>, r: &Route, ctx: Ctx) -> Result<Value, Fail> {
+    let id = ctx.id.as_str();
     match (r.method, r.pattern) {
         ("GET", "info") => {
             let mut info = core.info().await?;
@@ -189,18 +226,142 @@ async fn run_route(core: &Arc<dyn ApiCore>, r: &Route, _ctx: Ctx) -> Result<Valu
             }
             Ok(info)
         }
+        ("GET", "profiles") => {
+            let search = ctx.query("search").filter(|s| !s.is_empty()).map(str::to_string);
+            let group = match ctx.query("groupId") {
+                None | Some("") => GroupQuery::Any,
+                Some("none") => GroupQuery::None,
+                Some(g) => GroupQuery::Id(g.to_string()),
+            };
+            Ok(core.list_profiles(search, group).await?)
+        }
+        ("POST", "profiles") => {
+            let created = core.create_profile(profile_fields(ctx.body)?).await?;
+            Ok(core.get_profile(&id_of(&created)).await?)
+        }
+        ("GET", "profiles/{id}") => Ok(core.get_profile(id).await?),
+        ("PATCH", "profiles/{id}") => {
+            core.update_profile(id, profile_fields(ctx.body)?).await?;
+            Ok(core.get_profile(id).await?)
+        }
+        ("DELETE", "profiles/{id}") => {
+            core.delete_profile(id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        ("POST", "profiles/{id}/start") => {
+            let bad = || http_err(400, "Thân yêu cầu chỉ nhận { \"headless\": true | false }");
+            let mut headless = false;
+            if let Some(body) = &ctx.body {
+                let Value::Object(o) = body else { return Err(bad()) };
+                if o.keys().any(|k| k != "headless") {
+                    return Err(bad());
+                }
+                match o.get("headless") {
+                    None => {}
+                    Some(Value::Bool(b)) => headless = *b,
+                    Some(_) => return Err(bad()),
+                }
+            }
+            // Gọi lại khi đang chạy thì trả phiên hiện có, để script gọi start nhiều lần vẫn an toàn.
+            let running = core.get_profile(id).await?.get("run").cloned().unwrap_or(Value::Null);
+            if !running.is_null() {
+                return Ok(running);
+            }
+            Ok(core.launch(id, headless).await?)
+        }
+        ("POST", "profiles/{id}/fingerprint/measure") => Ok(core.measure_fingerprint(id).await?),
+        ("POST", "profiles/{id}/fingerprint/regenerate") => {
+            core.regenerate_fingerprint(id).await?;
+            Ok(core.get_profile(id).await?)
+        }
+        ("POST", "profiles/{id}/stop") => {
+            core.get_profile(id).await?;
+            core.stop(id).await?;
+            Ok(json!({ "ok": true }))
+        }
+        ("GET", "profiles/{id}/cookies") => {
+            let out = core.export_cookies(id).await?;
+            let text = out.get("json").and_then(Value::as_str).unwrap_or("[]");
+            let cookies: Value = serde_json::from_str(text).map_err(|e| CoreError::Internal(e.to_string()))?;
+            Ok(json!({ "count": out.get("count").cloned().unwrap_or(Value::Null), "cookies": cookies }))
+        }
+        ("POST", "profiles/{id}/cookies") => {
+            let Some(Value::Object(o)) = ctx.body else { return Err(http_err(400, NEED_OBJECT)) };
+            let text = o.get("text").and_then(Value::as_str);
+            let list = o.get("cookies").filter(|v| v.is_array());
+            if text.is_some() == list.is_some() || o.keys().any(|k| k != "text" && k != "cookies") {
+                return Err(http_err(400, "Thân yêu cầu phải có đúng một trong hai trường: \"text\" (chuỗi) hoặc \"cookies\" (mảng)"));
+            }
+            let text = match (text, list) {
+                (Some(t), _) => t.to_string(),
+                (None, Some(l)) => serde_json::to_string(l).map_err(|e| CoreError::Internal(e.to_string()))?,
+                (None, None) => unreachable!(),
+            };
+            Ok(core.import_cookies(id, text).await?)
+        }
+        ("GET", "groups") => Ok(core.list_groups().await?),
+        ("GET", "proxies") => Ok(core.list_proxies().await?),
+        ("POST", "proxies/{id}/check") => Ok(core.check_proxy(id).await?),
+        ("GET", "captcha/balance") => Ok(json!({ "balance": core.capmonster_balance().await? })),
+        ("POST", "captcha/solve") => {
+            let Some(Value::Object(o)) = ctx.body else { return Err(http_err(400, SOLVE_BODY)) };
+            if o.keys().any(|k| k != "task" && k != "timeoutMs") {
+                return Err(http_err(400, SOLVE_BODY));
+            }
+            Ok(core.solve_captcha(o.get("task").cloned().unwrap_or(Value::Null), o.get("timeoutMs").cloned()).await?)
+        }
         _ => Err(http_err(404, "Không tìm thấy đường dẫn")),
     }
 }
 
+const SOLVE_BODY: &str = "Thân yêu cầu phải là { \"task\": {...}, \"timeoutMs\"?: số }";
+
+/// Đọc thân tối đa MAX_BODY. Quá giới hạn thì vẫn đọc bỏ phần còn lại (có trần và thời hạn) rồi mới báo 413:
+/// đóng kết nối khi bên kia còn đang gửi sẽ làm TCP gửi RST và phản hồi 413 có thể bị mất.
 async fn read_json(req: Request<Incoming>) -> Result<Option<Value>, Fail> {
+    const DRAIN_CAP: usize = 64 * 1024 * 1024;
+    const DRAIN_TIME: std::time::Duration = std::time::Duration::from_secs(10);
     let content_type = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_lowercase();
-    let collected = Limited::new(req.into_body(), MAX_BODY).collect().await;
-    let bytes = match collected {
-        Ok(c) => c.to_bytes(),
-        Err(e) if e.downcast_ref::<http_body_util::LengthLimitError>().is_some() => return Err(http_err(413, "Nội dung quá lớn (tối đa 6 MB)")),
-        Err(_) => return Err(http_err(400, "JSON không hợp lệ")),
-    };
+    let mut body = req.into_body();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut seen = 0usize;
+    // Thời hạn chỉ áp dụng cho phần đọc bỏ sau khi đã quá giới hạn.
+    let mut deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = match deadline {
+            None => body.frame().await,
+            Some(d) => match tokio::time::timeout_at(d, body.frame()).await {
+                Ok(f) => f,
+                Err(_) => break,
+            },
+        };
+        match next {
+            None => break,
+            Some(Err(_)) if deadline.is_none() => return Err(http_err(400, "JSON không hợp lệ")),
+            Some(Err(_)) => break,
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    seen += data.len();
+                    if seen > MAX_BODY {
+                        if deadline.is_none() {
+                            deadline = Some(tokio::time::Instant::now() + DRAIN_TIME);
+                            buf = Vec::new();
+                        }
+                        if seen > MAX_BODY + DRAIN_CAP {
+                            break;
+                        }
+                    } else {
+                        buf.extend_from_slice(&data);
+                    }
+                }
+            }
+        }
+    }
+    let too_large = deadline.is_some();
+    if too_large {
+        return Err(http_err(413, "Nội dung quá lớn (tối đa 6 MB)"));
+    }
+    let bytes = Bytes::from(buf);
     if bytes.is_empty() {
         return Ok(None);
     }
@@ -243,7 +404,7 @@ async fn handle(s: Arc<Shared>, req: Request<Incoming>) -> Response<Full<Bytes>>
             return Err(http_err(404, "Không tìm thấy đường dẫn"));
         }
         let (route, raw_id) = candidates.into_iter().find(|(r, _)| r.method == method).ok_or_else(|| http_err(405, "Phương thức không được hỗ trợ"))?;
-        route_name = format!("^/v1/{}$", route.pattern.replace("{id}", "([^/]+)"));
+        route_name = route_source(route.pattern);
         if !valid_percent(&raw_id) {
             return Err(http_err(400, "Mã không hợp lệ"));
         }
@@ -305,7 +466,11 @@ pub async fn start_api_server(opts: ApiServerOptions) -> Result<ApiServer, Strin
             tokio::select! {
                 _ = &mut stop_rx => break,
                 accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { continue };
+                    let Ok((stream, _)) = accepted else {
+                        // Hết mô tả tệp (EMFILE) thì không quay vòng liên tục.
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        continue;
+                    };
                     let s = shared.clone();
                     conns.spawn(async move {
                         let svc = hyper::service::service_fn(move |req| {

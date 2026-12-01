@@ -109,22 +109,22 @@ async fn every_response_has_safe_headers() {
     s.close().await;
 }
 
-// 'đường dẫn lạ 404, sai phương thức 405' (route profiles do Task 3 thêm, nên dùng /v1/info)
+// 'đường dẫn lạ 404, sai phương thức 405' 
 #[tokio::test]
 async fn unknown_path_404_wrong_method_405() {
     let s = start(FakeCore::new()).await;
     let r = http(s.port, "GET", "/v1/khong-co", Req::default()).await;
     assert_eq!((r.status, r.json), (404, json!({"error": "Không tìm thấy đường dẫn"})));
     assert_eq!(http(s.port, "GET", "/", Req::default()).await.status, 404);
-    let r = http(s.port, "PUT", "/v1/info", Req::default()).await;
+    let r = http(s.port, "PUT", "/v1/profiles", Req::default()).await;
     assert_eq!((r.status, r.json), (405, json!({"error": "Phương thức không được hỗ trợ"})));
-    assert_eq!(http(s.port, "OPTIONS", "/v1/info", Req::default()).await.status, 405);
+    assert_eq!(http(s.port, "OPTIONS", "/v1/profiles", Req::default()).await.status, 405);
+    assert_eq!(http(s.port, "PUT", "/v1/info", Req::default()).await.status, 405);
     s.close().await;
 }
 
-// 'thân request: JSON hỏng 400, sai Content-Type 415, quá lớn 413' (cần route POST /v1/profiles của Task 3)
+// 'thân request: JSON hỏng 400, sai Content-Type 415, quá lớn 413'
 #[tokio::test]
-#[ignore = "Task 3: cần route POST /v1/profiles"]
 async fn body_errors() {
     let core = FakeCore::new();
     let s = start(core.clone()).await;
@@ -153,4 +153,342 @@ async fn busy_port_then_reusable() {
     let again = start_api_server(opts(core)).await.expect("dùng lại được");
     assert_eq!(http(port, "GET", "/v1/info", Req::default()).await.status, 200);
     again.close().await;
+}
+
+fn names(r: &Res) -> Vec<String> {
+    r.json.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
+}
+
+fn post(body: serde_json::Value) -> Req {
+    Req { body: Some(body), ..Default::default() }
+}
+
+// 'GET /v1/info'
+#[tokio::test]
+async fn get_info() {
+    let s = start(FakeCore::new()).await;
+    let r = http(s.port, "GET", "/v1/info", Req::default()).await;
+    assert_eq!(r.json, json!({"engineInstalled": true, "engineVersion": "1.2.3", "hostPlatform": "macos", "apiVersion": 1}));
+    s.close().await;
+}
+
+// 'vòng đời hồ sơ: tạo, liệt kê có lọc, xem, sửa, xoá'
+#[tokio::test]
+async fn profile_lifecycle() {
+    let s = start(FakeCore::new()).await;
+    let p = s.port;
+    let created = http(p, "POST", "/v1/profiles", post(json!({"name": "IG-01", "groupId": "g1"}))).await;
+    assert_eq!(created.status, 201);
+    assert_eq!(created.json["id"], "p1");
+    assert_eq!(created.json["name"], "IG-01");
+    assert_eq!(created.json["groupId"], "g1");
+    assert!(created.json["run"].is_null());
+    http(p, "POST", "/v1/profiles", post(json!({"name": "FB-01"}))).await;
+    assert_eq!(names(&http(p, "GET", "/v1/profiles", Req::default()).await), ["IG-01", "FB-01"]);
+    assert_eq!(names(&http(p, "GET", "/v1/profiles?search=IG", Req::default()).await), ["IG-01"]);
+    assert_eq!(names(&http(p, "GET", "/v1/profiles?groupId=g1", Req::default()).await), ["IG-01"]);
+    assert_eq!(names(&http(p, "GET", "/v1/profiles?groupId=none", Req::default()).await), ["FB-01"]);
+    // search và groupId rỗng bị bỏ qua.
+    assert_eq!(names(&http(p, "GET", "/v1/profiles?search=&groupId=", Req::default()).await).len(), 2);
+    let got = http(p, "GET", "/v1/profiles/p1", Req::default()).await;
+    assert_eq!((got.json["id"].as_str(), got.json["name"].as_str()), (Some("p1"), Some("IG-01")));
+    let patched = http(p, "PATCH", "/v1/profiles/p1", post(json!({"name": "IG-02", "proxyId": null}))).await;
+    assert_eq!(patched.status, 200);
+    assert_eq!((patched.json["id"].as_str(), patched.json["name"].as_str()), (Some("p1"), Some("IG-02")));
+    let del = http(p, "DELETE", "/v1/profiles/p1", Req::default()).await;
+    assert_eq!((del.status, del.json), (200, json!({"ok": true})));
+    let gone = http(p, "GET", "/v1/profiles/p1", Req::default()).await;
+    assert_eq!((gone.status, gone.json), (404, json!({"error": "Không tìm thấy hồ sơ"})));
+    s.close().await;
+}
+
+// 'hồ sơ không tồn tại: 404 ở mọi đường dẫn theo mã'
+#[tokio::test]
+async fn missing_profile_is_404_everywhere() {
+    let s = start(FakeCore::new()).await;
+    let cases = [
+        ("GET", "/v1/profiles/zz", None),
+        ("PATCH", "/v1/profiles/zz", Some(json!({"name": "a"}))),
+        ("DELETE", "/v1/profiles/zz", None),
+        ("POST", "/v1/profiles/zz/start", None),
+        ("POST", "/v1/profiles/zz/stop", None),
+        ("GET", "/v1/profiles/zz/cookies", None),
+        ("POST", "/v1/profiles/zz/cookies", Some(json!({"text": "[]"}))),
+    ];
+    for (m, path, body) in cases {
+        let r = http(s.port, m, path, Req { body, ..Default::default() }).await;
+        assert_eq!(r.status, 404, "{m} {path}");
+    }
+    s.close().await;
+}
+
+// 'trường lạ và thân sai dạng bị từ chối 400 trước khi tới lõi'
+#[tokio::test]
+async fn unknown_fields_and_bad_bodies_are_400() {
+    let core = FakeCore::new();
+    let s = start(core.clone()).await;
+    let p = s.port;
+    let r = http(p, "POST", "/v1/profiles", post(json!({"name": "a", "proxy": "x1"}))).await;
+    assert_eq!((r.status, r.json), (400, json!({"error": "Trường không được hỗ trợ: proxy"})));
+    let r = http(p, "POST", "/v1/profiles", post(json!({"name": "a", "seed": 1}))).await;
+    assert_eq!((r.status, r.json), (400, json!({"error": "Trường không được hỗ trợ: seed"})));
+    let need = json!({"error": "Thân yêu cầu phải là một đối tượng JSON"});
+    let r = http(p, "POST", "/v1/profiles", post(json!(["a"]))).await;
+    assert_eq!((r.status, r.json), (400, need.clone()));
+    let r = http(p, "POST", "/v1/profiles", Req::default()).await;
+    assert_eq!((r.status, r.json), (400, need));
+    assert!(core.calls().is_empty());
+    s.close().await;
+}
+
+// 'lỗi do lõi báo thành 400 kèm thông báo; lỗi lập trình thành 500 không lộ chi tiết'
+#[tokio::test]
+async fn core_errors_map_to_400_and_500() {
+    let s = start(FakeCore::new()).await;
+    let r = http(s.port, "POST", "/v1/profiles", post(json!({"name": ""}))).await;
+    assert_eq!((r.status, r.json), (400, json!({"error": "Tên hồ sơ không được để trống"})));
+    let boom = http(s.port, "POST", "/v1/profiles", post(json!({"name": "boom"}))).await;
+    assert_eq!((boom.status, boom.json), (500, json!({"error": "Lỗi nội bộ"})));
+    assert!(!boom.text.contains("bí mật"));
+    s.close().await;
+}
+
+// '500 gọi onError với tên lỗi và route, không kèm thông báo, URL thật hay token; 4xx thì không gọi'
+#[tokio::test]
+async fn on_error_gets_name_and_route_only() {
+    use bf_api::server::{start_api_server, ApiServerOptions, ErrorInfo};
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<ErrorInfo>>> = Arc::default();
+    let sink = seen.clone();
+    let traced = start_api_server(ApiServerOptions { core: FakeCore::new(), token: token(), port: Some(0), on_error: Some(Arc::new(move |i| sink.lock().unwrap().push(i))) }).await.unwrap();
+    let p = traced.port;
+    assert_eq!(http(p, "POST", "/v1/profiles", post(json!({"name": "boom"}))).await.status, 500);
+    assert_eq!(http(p, "POST", "/v1/profiles", post(json!({"name": ""}))).await.status, 400);
+    assert_eq!(http(p, "GET", "/v1/profiles/ma-nhay-cam", Req::default()).await.status, 404);
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    // Node ghi tên lớp lỗi JS ("TypeError"); Rust ghi tên biến thể lỗi của lõi.
+    assert_eq!((got[0].method.as_str(), got[0].route.as_str(), got[0].name.as_str()), ("POST", r"^\/v1\/profiles$", "CoreError::Internal"));
+    let logged = format!("{got:?}");
+    for secret in ["bí mật", "chi tiết", &token(), "boom", "ma-nhay-cam"] {
+        assert!(!logged.contains(secret), "{secret}");
+    }
+    // Route có {id}: dạng RegExp.source của Node.
+    http(p, "GET", "/v1/info", Req::default()).await;
+    traced.close().await;
+}
+
+// route string cho route có id
+#[tokio::test]
+async fn on_error_route_with_id_is_regexp_source() {
+    use bf_api::server::{start_api_server, ApiServerOptions, ErrorInfo};
+    use std::sync::{Arc, Mutex};
+    struct Boom;
+    #[async_trait::async_trait]
+    impl bf_api::server::ApiCore for Boom {
+        async fn info(&self) -> Result<serde_json::Value, bf_core::error::CoreError> {
+            Err(bf_core::error::CoreError::Internal("x".into()))
+        }
+        async fn list_profiles(&self, _: Option<String>, _: bf_api::server::GroupQuery) -> Result<serde_json::Value, bf_core::error::CoreError> {
+            unimplemented!()
+        }
+        async fn get_profile(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> {
+            Err(bf_core::error::CoreError::Internal("x".into()))
+        }
+        async fn create_profile(&self, _: serde_json::Value) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn update_profile(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn delete_profile(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn launch(&self, _: &str, _: bool) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn stop(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn measure_fingerprint(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn regenerate_fingerprint(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn import_cookies(&self, _: &str, _: String) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn export_cookies(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn list_groups(&self) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn list_proxies(&self) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn check_proxy(&self, _: &str) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn capmonster_balance(&self) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+        async fn solve_captcha(&self, _: serde_json::Value, _: Option<serde_json::Value>) -> Result<serde_json::Value, bf_core::error::CoreError> { unimplemented!() }
+    }
+    let seen: Arc<Mutex<Vec<ErrorInfo>>> = Arc::default();
+    let sink = seen.clone();
+    let srv = start_api_server(ApiServerOptions { core: Arc::new(Boom), token: token(), port: Some(0), on_error: Some(Arc::new(move |i| sink.lock().unwrap().push(i))) }).await.unwrap();
+    assert_eq!(http(srv.port, "GET", "/v1/profiles/abc", Req::default()).await.status, 500);
+    assert_eq!(http(srv.port, "GET", "/v1/info", Req::default()).await.status, 500);
+    let routes: Vec<String> = seen.lock().unwrap().iter().map(|i| i.route.clone()).collect();
+    assert_eq!(routes, [r"^\/v1\/profiles\/([^\/]+)$", r"^\/v1\/info$"]);
+    srv.close().await;
+}
+
+// 'onError ném lỗi cũng không làm hỏng phản hồi 500'
+#[tokio::test]
+async fn panicking_on_error_does_not_break_500() {
+    use bf_api::server::{start_api_server, ApiServerOptions};
+    let bad = start_api_server(ApiServerOptions { core: FakeCore::new(), token: token(), port: Some(0), on_error: Some(std::sync::Arc::new(|_| panic!("log hỏng"))) }).await.unwrap();
+    let r = http(bad.port, "POST", "/v1/profiles", post(json!({"name": "boom"}))).await;
+    assert_eq!((r.status, r.json), (500, json!({"error": "Lỗi nội bộ"})));
+    bad.close().await;
+}
+
+// 'start trả RunInfo có cdpUrl, nhận headless, và gọi lại thì trả phiên đang chạy'
+#[tokio::test]
+async fn start_stop_cycle() {
+    let core = FakeCore::new();
+    let s = start(core.clone()).await;
+    let p = s.port;
+    http(p, "POST", "/v1/profiles", post(json!({"name": "a"}))).await;
+    let first = http(p, "POST", "/v1/profiles/p1/start", post(json!({"headless": true}))).await;
+    assert_eq!(first.status, 200);
+    assert_eq!(first.json["profileId"], "p1");
+    assert_eq!(first.json["cdpUrl"], "ws://127.0.0.1:9333/devtools/browser/abc");
+    assert_eq!(first.json["headless"], true);
+    let again = http(p, "POST", "/v1/profiles/p1/start", Req::default()).await;
+    assert_eq!(again.json, first.json);
+    let launches: Vec<_> = core.calls().into_iter().filter(|c| c[0] == "launch").collect();
+    assert_eq!(launches, [json!(["launch", "p1", {"headless": true}])]);
+    let r = http(p, "DELETE", "/v1/profiles/p1", Req::default()).await;
+    assert_eq!((r.status, r.json), (400, json!({"error": "Hãy dừng hồ sơ trước khi xoá"})));
+    let r = http(p, "POST", "/v1/profiles/p1/stop", Req::default()).await;
+    assert_eq!((r.status, r.json), (200, json!({"ok": true})));
+    assert!(http(p, "GET", "/v1/profiles/p1", Req::default()).await.json["run"].is_null());
+    s.close().await;
+}
+
+// 'start không có thân thì chạy có cửa sổ; thân sai dạng bị từ chối'
+#[tokio::test]
+async fn start_body_validation() {
+    let s = start(FakeCore::new()).await;
+    http(s.port, "POST", "/v1/profiles", post(json!({"name": "a"}))).await;
+    for body in [json!({"headless": "có"}), json!({"headless": true, "extra": 1}), json!([true])] {
+        let r = http(s.port, "POST", "/v1/profiles/p1/start", post(body.clone())).await;
+        assert_eq!(r.status, 400, "{body}");
+        assert_eq!(r.json, json!({"error": "Thân yêu cầu chỉ nhận { \"headless\": true | false }"}));
+    }
+    let r = http(s.port, "POST", "/v1/profiles/p1/start", Req::default()).await;
+    assert_eq!(r.json["headless"], false);
+    s.close().await;
+}
+
+// 'cookie: xuất trả count và mảng cookie; nhập nhận text hoặc mảng cookies'
+#[tokio::test]
+async fn cookies_export_and_import() {
+    let core = FakeCore::new();
+    let s = start(core.clone()).await;
+    let p = s.port;
+    http(p, "POST", "/v1/profiles", post(json!({"name": "a"}))).await;
+    let out = http(p, "GET", "/v1/profiles/p1/cookies", Req::default()).await;
+    assert_eq!(out.json, json!({"count": 1, "cookies": [{"domain": ".a.com", "name": "sid", "value": COOKIE_SECRET, "path": "/"}]}));
+    let by_text = http(p, "POST", "/v1/profiles/p1/cookies", post(json!({"text": "# Netscape\n"}))).await;
+    assert_eq!(by_text.status, 200);
+    assert_eq!((by_text.json["imported"].as_i64(), by_text.json["failed"].as_i64()), (Some(1), Some(0)));
+    assert_eq!(*core.last_cookie_text.lock().unwrap(), "# Netscape\n");
+    http(p, "POST", "/v1/profiles/p1/cookies", post(json!({"cookies": [{"name": "a"}]}))).await;
+    assert_eq!(*core.last_cookie_text.lock().unwrap(), "[{\"name\":\"a\"}]");
+    for body in [json!({}), json!({"text": "a", "cookies": []}), json!({"text": 5}), json!({"cookies": "a"}), json!({"text": "a", "extra": 1}), json!("a")] {
+        let r = http(p, "POST", "/v1/profiles/p1/cookies", post(body.clone())).await;
+        assert_eq!(r.status, 400, "{body}");
+    }
+    let r = http(p, "POST", "/v1/profiles/p1/cookies", post(json!({}))).await;
+    assert_eq!(r.json, json!({"error": "Thân yêu cầu phải có đúng một trong hai trường: \"text\" (chuỗi) hoặc \"cookies\" (mảng)"}));
+    s.close().await;
+}
+
+// 'nhóm, proxy và kiểm tra proxy; phản hồi proxy không có mật khẩu'
+#[tokio::test]
+async fn groups_and_proxies() {
+    let s = start(FakeCore::new()).await;
+    let p = s.port;
+    assert_eq!(http(p, "GET", "/v1/groups", Req::default()).await.json, json!([{"id": "g1", "name": "airdrop"}]));
+    let proxies = http(p, "GET", "/v1/proxies", Req::default()).await;
+    assert_eq!((proxies.json[0]["id"].as_str(), proxies.json[0]["host"].as_str(), proxies.json[0]["hasPassword"].as_bool()), (Some("x1"), Some("proxy.example"), Some(true)));
+    assert!(!proxies.text.contains("password\"") && !proxies.text.contains("passwordEncrypted"));
+    let ok = http(p, "POST", "/v1/proxies/x1/check", Req::default()).await;
+    assert_eq!((ok.status, ok.json["lastStatus"].as_str(), ok.json["lastIp"].as_str()), (200, Some("ok"), Some("1.2.3.4")));
+    let r = http(p, "POST", "/v1/proxies/zz/check", Req::default()).await;
+    assert_eq!((r.status, r.json), (404, json!({"error": "Không tìm thấy proxy"})));
+    s.close().await;
+}
+
+// 'captcha: số dư; giải nhận task và timeoutMs, thân sai dạng bị từ chối'
+#[tokio::test]
+async fn captcha_balance_and_solve() {
+    let core = FakeCore::new();
+    let s = start(core.clone()).await;
+    let p = s.port;
+    let r = http(p, "GET", "/v1/captcha/balance", Req::default()).await;
+    assert_eq!((r.status, r.json), (200, json!({"balance": 4.25})));
+    let task = json!({"type": "RecaptchaV2Task", "websiteURL": "https://a.example", "websiteKey": "k"});
+    let r = http(p, "POST", "/v1/captcha/solve", post(json!({"task": task, "timeoutMs": 30000}))).await;
+    assert_eq!((r.status, r.json), (200, json!({"taskId": 9, "solution": {"token": "TOKEN-GIAI"}, "cost": 0.001})));
+    assert_eq!(core.calls().last().unwrap(), &json!(["solveCaptcha", task, 30000]));
+    for body in [json!([]), json!("x"), json!({"task": task, "khac": 1})] {
+        let r = http(p, "POST", "/v1/captcha/solve", post(body.clone())).await;
+        assert_eq!(r.status, 400, "{body}");
+        assert_eq!(r.json, json!({"error": "Thân yêu cầu phải là { \"task\": {...}, \"timeoutMs\"?: số }"}));
+    }
+    let r = http(p, "POST", "/v1/captcha/solve", post(json!({"task": {}}))).await;
+    assert_eq!((r.status, r.json), (400, json!({"error": "task phải là một đối tượng có trường \"type\""})));
+    s.close().await;
+}
+
+// 'mã trong đường dẫn được giải mã phần trăm; mã hoá hỏng thì 400'
+#[tokio::test]
+async fn percent_encoded_ids() {
+    let s = start(FakeCore::new()).await;
+    let r = http(s.port, "GET", "/v1/profiles/%E0%A4%A", Req::default()).await;
+    assert_eq!((r.status, r.json), (400, json!({"error": "Mã không hợp lệ"})));
+    assert_eq!(http(s.port, "GET", "/v1/profiles/a%20b", Req::default()).await.status, 404);
+    s.close().await;
+}
+
+// Lõi thật (Core) với nhân giả không cài, secrets kiểu "enc:".
+#[tokio::test]
+async fn real_core_round_trip() {
+    use bf_api::core_impl::CoreApi;
+    use bf_api::server::{start_api_server, ApiServerOptions};
+    use bf_core::facade::CoreOptions;
+    use bf_core::launcher::EngineInfo;
+    use bf_core::secrets::SecretBox;
+    use bf_core::Core;
+    use std::sync::Arc;
+
+    struct Plain;
+    impl SecretBox for Plain {
+        fn encrypt(&self, p: &str) -> bf_core::error::Result<String> {
+            Ok(format!("enc:{p}"))
+        }
+        fn decrypt(&self, c: &str) -> bf_core::error::Result<String> {
+            Ok(c.trim_start_matches("enc:").to_string())
+        }
+    }
+    struct NoEngine;
+    impl EngineInfo for NoEngine {
+        fn executable_path(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+        fn version(&self) -> Result<String, String> {
+            Ok("1.2.3".into())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = CoreOptions::new(dir.path().to_path_buf(), Arc::new(Plain));
+    opts.engine = Some(Arc::new(NoEngine));
+    let core = Core::new(opts).unwrap();
+    core.init().await;
+    let srv = start_api_server(ApiServerOptions { core: Arc::new(CoreApi(core.clone())), token: token(), port: Some(0), on_error: None }).await.unwrap();
+    let p = srv.port;
+
+    let created = http(p, "POST", "/v1/profiles", post(json!({"name": "A"}))).await;
+    assert_eq!(created.status, 201, "{}", created.text);
+    let id = created.json["id"].as_str().unwrap().to_string();
+    let list = http(p, "GET", "/v1/profiles", Req::default()).await;
+    assert_eq!(names(&list), ["A"]);
+    let bad = http(p, "PATCH", &format!("/v1/profiles/{id}"), post(json!({"timezone": "Khong/Hop-Le"}))).await;
+    assert_eq!((bad.status, bad.json), (400, json!({"error": "Múi giờ không hợp lệ"})));
+    let missing = http(p, "GET", "/v1/profiles/khong-co", Req::default()).await;
+    assert_eq!((missing.status, missing.json), (404, json!({"error": "Không tìm thấy hồ sơ"})));
+    let info = http(p, "GET", "/v1/info", Req::default()).await;
+    assert_eq!((info.status, info.json["apiVersion"].as_i64()), (200, Some(1)));
+    srv.close().await;
 }
