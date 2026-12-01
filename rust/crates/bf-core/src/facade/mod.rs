@@ -1,8 +1,10 @@
 //! Lớp Core: dịch từ packages/core/src/core.ts. Giữ đúng tên và ngữ nghĩa các hàm công khai.
+mod bulk;
 pub(crate) mod input;
 mod proxies;
 mod run;
 
+pub use bulk::{LocaleApplyResult, LocaleSkip};
 pub use proxies::{ProxyImportResult, ProxyView};
 
 use crate::capmonster::CapMonster;

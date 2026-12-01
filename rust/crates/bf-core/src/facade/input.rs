@@ -31,7 +31,6 @@ pub(crate) fn as_int(v: &Value) -> Option<i64> {
     (f.fract() == 0.0 && f.abs() < 9.0e15).then_some(f as i64)
 }
 /// Truthiness của JS.
-#[allow(dead_code)] // dùng ở Task 6-11
 pub(crate) fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
