@@ -1,6 +1,7 @@
 //! Lớp Core: dịch từ packages/core/src/core.ts. Giữ đúng tên và ngữ nghĩa các hàm công khai.
 mod bulk;
 mod capmonster;
+mod cookies;
 mod extensions;
 pub(crate) mod input;
 mod proxies;
@@ -8,6 +9,7 @@ mod run;
 
 pub use bulk::{LocaleApplyResult, LocaleSkip};
 pub use capmonster::CapMonsterStatus;
+pub use cookies::{CookieExport, CookieImportResult};
 pub use extensions::ExtensionUpdate;
 pub use proxies::{ProxyImportResult, ProxyView};
 
@@ -139,7 +141,6 @@ pub(crate) struct Shared {
     pub(crate) capmonster_installing: Mutex<Option<SharedFut<Extension>>>,
 }
 
-#[allow(dead_code)] // cookie_busy dùng ở Task 11
 pub struct Core {
     pub(crate) shared: Arc<Shared>,
     pub(crate) store: Arc<Store>,
