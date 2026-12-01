@@ -183,6 +183,7 @@ fn profile_fields(v: &Values) -> Map<String, Value> {
 fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
+        Value::Number(n) => crate::jsnum::number_text(n),
         other => other.to_string(),
     }
 }
@@ -233,8 +234,11 @@ async fn read_input(io: &dyn CliIo, path: &str) -> Result<String, CliError> {
 
 async fn dispatch(positionals: &[String], v: &Values, client: &ApiClient, io: &dyn CliIo) -> Result<(), CliError> {
     let json_out = flag(v, "json");
-    let print = |value: &Value| io.out(&serde_json::to_string_pretty(value).unwrap_or_default());
-    let command = positionals[0].as_str();
+    let print = |value: &Value| io.out(&serde_json::to_string_pretty(&crate::jsnum::normalize(value.clone())).unwrap_or_default());
+    // run_cli đã loại trường hợp rỗng; get() chỉ để không bao giờ panic.
+    let Some(command) = positionals.first().map(String::as_str) else {
+        return Err(usage("Thiếu lệnh"));
+    };
     let args = &positionals[1..];
 
     match command {
@@ -323,7 +327,7 @@ async fn dispatch(positionals: &[String], v: &Values, client: &ApiClient, io: &d
                     print(&r["cookies"]);
                     return Ok(());
                 };
-                let data = serde_json::to_string_pretty(&r["cookies"]).unwrap_or_default();
+                let data = serde_json::to_string_pretty(&crate::jsnum::normalize(r["cookies"].clone())).unwrap_or_default();
                 io.write_file(output, &data).await.map_err(|e| ApiError { message: e.to_string(), status: 0 })?;
                 if json_out {
                     print(&json!({"count": r["count"], "file": output}));

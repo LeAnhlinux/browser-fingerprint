@@ -263,3 +263,16 @@ fn write_private_file_error_leaves_nothing() {
     assert!(write_private_file(&dir.path().join("khong-co").join("a.json"), "x").is_err());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn whole_number_balance_prints_like_js() {
+    let e = env().await;
+    *e.core.balance.lock().unwrap() = Some(4.0);
+    assert_eq!(e.run(&["captcha", "balance"]).await, 0);
+    assert_eq!(e.out(), ["Số dư CapMonster: $4"]);
+    assert_eq!(e.run(&["captcha", "balance", "--json"]).await, 0);
+    assert_eq!(e.out(), ["{\n  \"balance\": 4\n}"]);
+    *e.core.balance.lock().unwrap() = Some(4.25);
+    e.run(&["captcha", "balance"]).await;
+    assert_eq!(e.out(), ["Số dư CapMonster: $4.25"]);
+}

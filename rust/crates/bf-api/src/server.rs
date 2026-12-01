@@ -111,7 +111,7 @@ fn to_http(f: &Fail) -> (u16, String) {
 }
 
 fn send(status: u16, body: &Value) -> Response<Full<Bytes>> {
-    let data = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    let data = serde_json::to_vec(&crate::jsnum::normalize(body.clone())).unwrap_or_else(|_| b"{}".to_vec());
     let mut b = Response::builder()
         .status(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
         .header("Content-Type", "application/json; charset=utf-8")

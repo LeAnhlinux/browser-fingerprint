@@ -492,3 +492,12 @@ async fn real_core_round_trip() {
     assert_eq!((info.status, info.json["apiVersion"].as_i64()), (200, Some(1)));
     srv.close().await;
 }
+
+#[tokio::test]
+async fn whole_float_is_sent_as_integer() {
+    let core = FakeCore::new();
+    *core.balance.lock().unwrap() = Some(4.0);
+    let s = start(core).await;
+    let r = http(s.port, "GET", "/v1/captcha/balance", Req::default()).await;
+    assert_eq!(r.text, r#"{"balance":4}"#);
+}

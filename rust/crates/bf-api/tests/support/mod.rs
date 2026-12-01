@@ -32,6 +32,8 @@ pub struct FakeCore {
     seq: Mutex<u32>,
     pub calls: Mutex<Vec<Value>>,
     pub last_cookie_text: Mutex<String>,
+    /// None: 4.25.
+    pub balance: Mutex<Option<f64>>,
 }
 
 impl FakeCore {
@@ -171,7 +173,7 @@ impl ApiCore for FakeCore {
     }
     async fn capmonster_balance(&self) -> R {
         self.record(json!(["capmonsterBalance"]));
-        Ok(json!(4.25))
+        Ok(json!(self.balance.lock().unwrap().unwrap_or(4.25)))
     }
     async fn solve_captcha(&self, task: Value, timeout_ms: Option<Value>) -> R {
         self.record(json!(["solveCaptcha", task, timeout_ms]));
