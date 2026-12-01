@@ -6,7 +6,12 @@ version.workspace = true
 
 [features]
 default = ["server"]
-server = ["dep:bf-core", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+server = ["dep:bf-core", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:sha2", "dep:subtle"]
+
+[[bin]]
+name = "bf-serve"
+path = "src/bin/bf-serve.rs"
+required-features = ["server"]
 
 [dependencies]
 bf-core = { path = "../bf-core", optional = true }
@@ -22,8 +27,8 @@ percent-encoding.workspace = true
 async-trait.workspace = true
 rand.workspace = true
 base64.workspace = true
-sha2.workspace = true
-subtle.workspace = true
+sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 hex.workspace = true
 
 [target.'cfg(unix)'.dependencies]

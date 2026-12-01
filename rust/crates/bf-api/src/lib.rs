@@ -5,6 +5,8 @@ pub mod token;
 pub mod server;
 #[cfg(feature = "server")]
 pub mod core_impl;
+#[cfg(feature = "server")]
+pub mod serve;
 pub mod client;
 pub mod cli;
 pub mod mcp;
