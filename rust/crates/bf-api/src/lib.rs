@@ -4,3 +4,4 @@ pub mod token;
 pub mod server;
 #[cfg(feature = "server")]
 pub mod core_impl;
+pub mod client;
