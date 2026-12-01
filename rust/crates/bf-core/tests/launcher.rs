@@ -72,6 +72,11 @@ struct Fake {
     cmd: Mutex<Option<String>>,
     killed_pids: Mutex<Vec<u32>>,
     bridge_panics: bool,
+    keep_panics: bool,
+    /// Receiver mà FakeKeeper::dead() trả về.
+    keeper_dead: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// Sau kill_pid, pid_command còn trả lệnh khớp thêm từng này lần.
+    polls_after_kill: Mutex<Option<usize>>,
 }
 
 struct FakeBridge(Arc<AtomicUsize>, bool);
@@ -87,10 +92,13 @@ impl BridgeHandle for FakeBridge {
         }
     }
 }
-struct FakeKeeper(Arc<AtomicUsize>);
+struct FakeKeeper(Arc<AtomicUsize>, Option<tokio::sync::watch::Receiver<bool>>);
 impl KeeperHandle for FakeKeeper {
     fn close(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn dead(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.1.clone()
     }
 }
 
@@ -158,6 +166,14 @@ impl LaunchHooks for Fake {
         Err("không có CDP thật".into())
     }
     async fn pid_command(&self, _pid: u32) -> Option<String> {
+        if !self.killed_pids.lock().unwrap().is_empty() {
+            if let Some(n) = self.polls_after_kill.lock().unwrap().as_mut() {
+                if *n == 0 {
+                    return None;
+                }
+                *n -= 1;
+            }
+        }
         self.cmd.lock().unwrap().clone()
     }
     fn kill_pid(&self, pid: u32) {
@@ -176,8 +192,11 @@ impl LaunchHooks for Fake {
         if self.keep_fails {
             return Err("hỏng".into());
         }
+        if self.keep_panics {
+            panic!("keep_pages panic");
+        }
         self.kept.lock().unwrap().push((url.to_string(), spec));
-        Ok(Box::new(FakeKeeper(self.keepers_closed.clone())))
+        Ok(Box::new(FakeKeeper(self.keepers_closed.clone(), self.keeper_dead.lock().unwrap().clone())))
     }
     async fn lookup_exit_ip(&self, up: &Upstream) -> Option<String> {
         self.lookups.lock().unwrap().push(up.clone());
@@ -802,4 +821,51 @@ async fn panic_in_cleanup_still_removes_entry_and_emits_change() {
         n += 1;
     }
     assert_eq!(n, 2);
+}
+
+#[tokio::test]
+async fn panic_after_spawn_still_terminates_engine_and_closes_bridge() {
+    let env = setup(Fake { keep_panics: true, ..Default::default() }, Duration::ZERO);
+    let x = http_proxy(&env.store);
+    let p = profile(&env.store, NewProfile { name: "a".into(), proxy_id: Some(x.id.clone()), screen_width: Some(1920), screen_height: Some(1080), ..Default::default() });
+    let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
+    assert!(err.internal);
+    tick(100).await;
+    assert_eq!(count(&env.fake.terminated), 1);
+    assert_eq!(count(&env.fake.bridges_closed), 1);
+    assert_eq!(env.l.status(&p.id), None);
+    assert!(!env.l.is_active(&p.id));
+}
+
+#[tokio::test]
+async fn keeper_death_stops_profile_but_explicit_stop_does_not_need_it() {
+    let (dead_tx, dead_rx) = tokio::sync::watch::channel(false);
+    let env = setup(Fake { keeper_dead: Mutex::new(Some(dead_rx)), ..Default::default() }, Duration::ZERO);
+    let p = profile(&env.store, NewProfile { name: "a".into(), screen_width: Some(1920), screen_height: Some(1080), ..Default::default() });
+    let mut rx = env.l.subscribe();
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    assert!(env.l.status(&p.id).is_some());
+    dead_tx.send_replace(true);
+    tick(150).await;
+    assert_eq!(env.l.status(&p.id), None);
+    assert_eq!(count(&env.fake.terminated), 1);
+    assert_eq!(count(&env.fake.keepers_closed), 1);
+    let mut n = 0;
+    while rx.try_recv().is_ok() {
+        n += 1;
+    }
+    assert_eq!(n, 2, "launch + stop đều phát sự kiện");
+}
+
+#[tokio::test]
+async fn cleanup_stale_waits_for_process_exit_before_removing_locks() {
+    let env = setup(Fake { polls_after_kill: Mutex::new(Some(3)), ..Default::default() }, Duration::ZERO);
+    let dir = env.dir.path().join("old");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(".bf-run.json"), r#"{"pid":777}"#).unwrap();
+    std::fs::write(dir.join("SingletonLock"), "").unwrap();
+    *env.fake.cmd.lock().unwrap() = Some(format!("/engine/chrome --user-data-dir={}", dir.display()));
+    env.l.cleanup_stale().await;
+    assert_eq!(*env.fake.polls_after_kill.lock().unwrap(), Some(0), "đã hỏi lại đến khi nhân thoát");
+    assert!(!dir.join("SingletonLock").exists());
 }

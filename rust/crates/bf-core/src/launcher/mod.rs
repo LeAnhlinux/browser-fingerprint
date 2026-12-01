@@ -105,10 +105,17 @@ impl BridgeHandle for ProxyBridge {
 
 pub trait KeeperHandle: Send + Sync {
     fn close(&self);
+    /// Chuyển thành `true` khi bộ giữ tab chết mà không do `close()`. Mặc định: không bao giờ báo.
+    fn dead(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
 }
 impl KeeperHandle for PageKeeper {
     fn close(&self) {
         PageKeeper::close(self)
+    }
+    fn dead(&self) -> Option<watch::Receiver<bool>> {
+        Some(PageKeeper::dead(self))
     }
 }
 
@@ -228,6 +235,23 @@ struct Held {
     terminate: Option<Terminator>,
     bridge: Option<Box<dyn BridgeHandle>>,
 }
+/// Lưới an toàn khi tác vụ khởi chạy bị panic: không để nhân/cầu proxy mồ côi.
+/// Đường thường (`rollback` hoặc giao tài nguyên khi thành công) đã `take()` hết nên Drop không làm gì.
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(k) = self.keeper.take() {
+            k.close();
+        }
+        if let Some(t) = self.terminate.take() {
+            t();
+        }
+        if let Some(b) = self.bridge.take() {
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn(async move { b.close().await });
+            }
+        }
+    }
+}
 
 /// Bỏ dấu "đang khởi chạy" và giảm bộ đếm dù thành công, lỗi hay bị huỷ giữa chừng.
 struct StartGuard {
@@ -330,7 +354,7 @@ impl Launcher {
             match this.do_launch(&id, opts, &mut held).await {
                 Ok(info) => Ok(info),
                 Err(e) => {
-                    this.rollback(&id, held).await;
+                    this.rollback(&id, &mut held).await;
                     Err(e)
                 }
             }
@@ -341,14 +365,14 @@ impl Launcher {
         }
     }
 
-    async fn rollback(&self, id: &str, held: Held) {
-        if let Some(k) = &held.keeper {
+    async fn rollback(&self, id: &str, held: &mut Held) {
+        if let Some(k) = held.keeper.take() {
             k.close();
         }
-        if let Some(t) = held.terminate.clone() {
+        if let Some(t) = held.terminate.take() {
             let _ = tokio::task::spawn_blocking(move || t()).await;
         }
-        if let Some(b) = held.bridge {
+        if let Some(b) = held.bridge.take() {
             b.close().await;
         }
         let _ = tokio::fs::remove_file(self.cfg.profiles_dir.join(id).join(RUN_FILE)).await;
@@ -435,7 +459,10 @@ impl Launcher {
             None => None,
         };
         let script = match ip {
-            Some(ip) => Some(webrtc_spoof_script(&ip).map_err(li)?),
+            Some(ip) => Some(webrtc_spoof_script(&ip).map_err(|e| match e {
+                crate::error::CoreError::User(m) => le(m),
+                crate::error::CoreError::Internal(m) => li(m),
+            })?),
             None => None,
         };
         // Gắn vào tab thất bại thì không chạy, như proxy: thà không mở còn hơn lộ màn hình thật.
@@ -457,6 +484,7 @@ impl Launcher {
         }
         // Từ đây không còn lỗi: giao tài nguyên cho tác vụ dọn dẹp.
         let keeper = held.keeper.take();
+        let keeper_dead = keeper.as_ref().and_then(|k| k.dead());
         let bridge = held.bridge.take();
         held.terminate = None;
         let (cleaned_tx, cleaned_rx) = watch::channel(false);
@@ -484,11 +512,30 @@ impl Launcher {
             }
             let _ = tokio::fs::remove_file(run_dir.join(RUN_FILE)).await;
         });
+        if let Some(dead) = keeper_dead {
+            self.watch_keeper(id.to_string(), run_id, dead, cleaned_rx.clone());
+        }
         if !info.headless {
             self.watch_windows(id.to_string(), run_id, info.cdp_port, cleaned_rx);
         }
         self.emit(id);
         Ok(info)
+    }
+
+    /// Bộ giữ tab (màn hình/WebRTC giả) chết khi nhân còn chạy thì dừng hồ sơ: không để chạy mà thiếu lớp giả.
+    fn watch_keeper(self: &Arc<Self>, id: String, run_id: u64, mut dead: watch::Receiver<bool>, mut cleaned: watch::Receiver<bool>) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = wait_cleaned(&mut cleaned) => {}
+                r = async { dead.wait_for(|v| *v).await.is_ok() } => {
+                    // Err: bộ giữ đã đóng chủ động (bên gửi bị bỏ), không phải chết.
+                    if r && this.is_same_run(&id, run_id) {
+                        this.stop(&id).await;
+                    }
+                }
+            }
+        });
     }
 
     fn is_same_run(&self, id: &str, run_id: u64) -> bool {
@@ -608,6 +655,14 @@ impl Launcher {
                 if let Some(cmd) = self.hooks.pid_command(pid).await {
                     if command_uses_dir(&cmd, &dir) {
                         self.hooks.kill_pid(pid);
+                        // Chờ nhân thật sự thoát rồi mới xoá khoá Singleton.
+                        for _ in 0..20 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            match self.hooks.pid_command(pid).await {
+                                Some(c) if command_uses_dir(&c, &dir) => {}
+                                _ => break,
+                            }
+                        }
                     }
                 }
             }
