@@ -33,6 +33,26 @@ pub fn token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(TOKEN_FILE)
 }
 
+/// Chuẩn hoá đường dẫn theo từ vựng (bỏ `.`, xử lý `..`), không chạm vào hệ thống file; giống `path.resolve` của Node cho đường dẫn tuyệt đối.
+pub fn normalize_lexical(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// Thư mục duy nhất mà các tool file của MCP được đọc và ghi.
 pub fn mcp_files_dir(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
     if let Some(dir) = env("BF_MCP_FILE_DIR").filter(|v| !v.is_empty()) {
@@ -40,10 +60,10 @@ pub fn mcp_files_dir(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, St
         if !p.is_absolute() {
             return Err("BF_MCP_FILE_DIR phải là đường dẫn tuyệt đối".into());
         }
-        return Ok(p);
+        return Ok(normalize_lexical(&p));
     }
     let token_file = env("BF_API_TOKEN_FILE").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| token_path(&default_data_dir()));
-    Ok(token_file.parent().map(Path::to_path_buf).unwrap_or_default().join("mcp-files"))
+    Ok(normalize_lexical(&token_file.parent().map(Path::to_path_buf).unwrap_or_default().join("mcp-files")))
 }
 
 fn read_valid(file: &Path) -> Option<String> {

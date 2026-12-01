@@ -27,9 +27,7 @@ async fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let env = |k: &str| std::env::var(k).ok();
     if argv.first().map(String::as_str) == Some("mcp") {
-        // Task 6 nối máy chủ MCP vào đây.
-        eprintln!("bf mcp: chưa có");
-        std::process::exit(2);
+        std::process::exit(bf_api::mcp::main_stdio(&env).await);
     }
     let client = match client_from_env(&env) {
         Ok(c) => c,

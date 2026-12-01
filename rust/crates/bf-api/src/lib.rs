@@ -7,3 +7,4 @@ pub mod server;
 pub mod core_impl;
 pub mod client;
 pub mod cli;
+pub mod mcp;

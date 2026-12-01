@@ -119,3 +119,15 @@ fn read_token_error_names_path_not_content() {
     assert!(e.contains(&f.display().to_string()));
     assert!(!e.contains("NOI-DUNG-BI-MAT"));
 }
+
+#[test]
+fn mcp_files_dir_is_lexically_normalized() {
+    let env = |k: &str| (k == "BF_MCP_FILE_DIR").then(|| "/a/b/../c/./d/".to_string());
+    assert_eq!(mcp_files_dir(&env).unwrap(), Path::new("/a/c/d"));
+    let env = |k: &str| (k == "BF_MCP_FILE_DIR").then(|| "/../x//y".to_string());
+    assert_eq!(mcp_files_dir(&env).unwrap(), Path::new("/x/y"));
+    let env = |k: &str| (k == "BF_API_TOKEN_FILE").then(|| "/data/sub/../api-token".to_string());
+    assert_eq!(mcp_files_dir(&env).unwrap(), Path::new("/data/mcp-files"));
+    let env = |k: &str| (k == "BF_MCP_FILE_DIR").then(|| "rel/x".to_string());
+    assert!(mcp_files_dir(&env).is_err());
+}
