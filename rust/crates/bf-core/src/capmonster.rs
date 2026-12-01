@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
@@ -9,6 +10,7 @@ pub const SOLVE_TIMEOUT_DEFAULT_MS: u64 = 120_000;
 pub const SOLVE_TIMEOUT_MIN_MS: u64 = 10_000;
 pub const SOLVE_TIMEOUT_MAX_MS: u64 = 280_000;
 const MAX_TASK_JSON: usize = 1_000_000;
+const MAX_RESPONSE: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -56,6 +58,18 @@ fn error_from(data: &Map<String, Value>) -> CoreError {
     CoreError::user(msg)
 }
 
+/// Số nguyên như JS: chấp nhận 77.0 (phần thập phân bằng 0).
+fn whole(v: &Value) -> Option<i64> {
+    if let Some(n) = v.as_i64() {
+        return Some(n);
+    }
+    if let Some(n) = v.as_u64() {
+        return i64::try_from(n).ok();
+    }
+    let f = v.as_f64()?;
+    (f.is_finite() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0).then_some(f as i64)
+}
+
 pub fn check_task(task: &Value) -> Result<(), CoreError> {
     let ok = task.as_object().and_then(|o| o.get("type")).and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
     if !ok {
@@ -69,8 +83,8 @@ pub fn check_task(task: &Value) -> Result<(), CoreError> {
 
 pub fn check_solve_timeout(ms: Option<&Value>) -> Result<u64, CoreError> {
     let Some(v) = ms else { return Ok(SOLVE_TIMEOUT_DEFAULT_MS) };
-    match v.as_u64() {
-        Some(n) if v.is_u64() && (SOLVE_TIMEOUT_MIN_MS..=SOLVE_TIMEOUT_MAX_MS).contains(&n) => Ok(n),
+    match whole(v) {
+        Some(n) if (SOLVE_TIMEOUT_MIN_MS as i64..=SOLVE_TIMEOUT_MAX_MS as i64).contains(&n) => Ok(n as u64),
         _ => Err(CoreError::user(format!(
             "Thời gian chờ phải từ {} đến {} giây",
             SOLVE_TIMEOUT_MIN_MS / 1000,
@@ -107,13 +121,26 @@ impl CapMonster {
             .map_err(|_| CoreError::user("Không kết nối được tới CapMonster"))?;
         let status = res.status().as_u16();
         let ok = res.status().is_success();
-        let data: Value = res.json().await.map_err(|_| CoreError::user(format!("CapMonster trả lời không hợp lệ (HTTP {status})")))?;
+        if res.status().is_redirection() {
+            return Err(CoreError::user("Không kết nối được tới CapMonster"));
+        }
+        let invalid = || CoreError::user(format!("CapMonster trả lời không hợp lệ (HTTP {status})"));
+        let mut bytes = Vec::new();
+        let mut stream = res.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| invalid())?;
+            if bytes.len() + chunk.len() > MAX_RESPONSE {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let Value::Object(data) = data else {
             return Err(CoreError::user(format!("CapMonster trả lời không hợp lệ (HTTP {status})")));
         };
         match data.get("errorId") {
             None => {}
-            Some(v) if v.as_i64() == Some(0) => {}
+            Some(v) if whole(v) == Some(0) => {}
             Some(_) => return Err(error_from(&data)),
         }
         if !ok {
@@ -138,7 +165,7 @@ impl CapMonster {
         let late = || CoreError::user(format!("CapMonster chưa giải xong sau {} giây", (timeout.as_millis() as f64 / 1000.0).round() as u64));
         let remaining = || REQUEST_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
         let created = self.call("createTask", json!({ "clientKey": key, "task": task }), remaining()).await?;
-        let task_id = created.get("taskId").filter(|v| v.is_i64() || v.is_u64()).and_then(Value::as_i64).ok_or_else(|| CoreError::user("CapMonster không trả mã task"))?;
+        let task_id = created.get("taskId").and_then(whole).ok_or_else(|| CoreError::user("CapMonster không trả mã task"))?;
         loop {
             if Instant::now() + self.poll >= deadline {
                 return Err(late());
@@ -241,6 +268,34 @@ mod tests {
         Mock::given(path("/getTaskResult")).respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)).set_body_json(json!({"errorId":0,"status":"processing"}))).mount(&s).await;
         let e = CapMonster::new(Some(s.uri())).with_poll(50).solve_with("K1234567", &json!({"type":"X"}), Duration::from_millis(500)).await.unwrap_err();
         assert!(e.to_string().starts_with("CapMonster chưa giải xong sau"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn oversized_response_rejected() {
+        let s = server().await;
+        let big = format!("{{\"errorId\":0,\"balance\":1,\"pad\":\"{}\"}}", "a".repeat(1024 * 1024 + 10));
+        Mock::given(path("/getBalance")).respond_with(ResponseTemplate::new(200).set_body_string(big)).mount(&s).await;
+        let e = CapMonster::new(Some(s.uri())).get_balance("KEY12345").await.unwrap_err();
+        assert_eq!(e.to_string(), "CapMonster trả lời không hợp lệ (HTTP 200)");
+    }
+
+    #[tokio::test]
+    async fn redirect_is_connection_failure() {
+        let s = server().await;
+        Mock::given(path("/getBalance")).respond_with(ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:9/x")).mount(&s).await;
+        let e = CapMonster::new(Some(s.uri())).get_balance("KEY12345").await.unwrap_err();
+        assert_eq!(e.to_string(), "Không kết nối được tới CapMonster");
+    }
+
+    #[tokio::test]
+    async fn float_integers_accepted_like_js() {
+        let s = server().await;
+        Mock::given(path("/createTask")).respond_with(ResponseTemplate::new(200).set_body_string(r#"{"errorId":0.0,"taskId":77.0}"#)).mount(&s).await;
+        Mock::given(path("/getTaskResult")).respond_with(ResponseTemplate::new(200).set_body_string(r#"{"errorId":0.0,"status":"ready","solution":{}}"#)).mount(&s).await;
+        let r = CapMonster::new(Some(s.uri())).with_poll(10).solve("K1234567", &json!({"type":"X"}), 60_000).await.unwrap();
+        assert_eq!(r.task_id, 77);
+        assert_eq!(check_solve_timeout(Some(&json!(60000.0))).unwrap(), 60_000);
+        assert!(check_solve_timeout(Some(&json!(12.5))).is_err());
     }
 
     #[tokio::test]
