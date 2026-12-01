@@ -11,3 +11,4 @@ pub mod capmonster;
 pub mod cdp;
 pub mod webrtc_spoof;
 pub mod page_keeper;
+pub mod launcher;
