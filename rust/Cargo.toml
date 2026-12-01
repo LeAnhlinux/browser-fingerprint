@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bf-core"]
+members = ["crates/bf-core", "crates/bf-api", "crates/bf-cli"]
 
 [workspace.package]
 edition = "2021"
@@ -22,3 +22,10 @@ url = "2"
 percent-encoding = "2"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake"] }
 async-trait = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+sha2 = "0.10"
+subtle = "2"
+hex = "0.4"
+libc = "0.2"

@@ -129,6 +129,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bf-api"
+version = "2.0.0-dev"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bf-core",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "percent-encoding",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "bf-cli"
+version = "2.0.0-dev"
+dependencies = [
+ "bf-api",
+ "tokio",
+]
+
+[[package]]
 name = "bf-core"
 version = "2.0.0-dev"
 dependencies = [
