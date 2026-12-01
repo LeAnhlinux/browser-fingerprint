@@ -3,6 +3,7 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 pub use crate::engine_extract::SystemExtractor;
@@ -33,6 +34,8 @@ impl std::error::Error for EngineError {}
 
 const BASE: &str = "https://github.com/adryfish/fingerprint-chromium/releases/download";
 const MARKER: &str = "executable.txt";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Y hệt ENGINE_MANIFEST của bản Node.
 pub fn engine_release_for(os: &str) -> Option<EngineRelease> {
@@ -62,11 +65,19 @@ pub struct EngineManager {
     release: Option<EngineRelease>,
     os: &'static str,
     extractor: Arc<dyn Extractor>,
+    stall_timeout: Duration,
 }
 
 impl EngineManager {
     pub fn new(engines_dir: PathBuf, release: Option<EngineRelease>, extractor: Arc<dyn Extractor>) -> Self {
-        EngineManager { engines_dir, release, os: crate::fingerprint::host_platform().as_str(), extractor }
+        EngineManager { engines_dir, release, os: crate::fingerprint::host_platform().as_str(), extractor, stall_timeout: STALL_TIMEOUT }
+    }
+
+    /// Chỉnh thời hạn chờ giữa hai khối dữ liệu (dùng cho test).
+    #[cfg(test)]
+    pub(crate) fn with_stall_timeout(mut self, d: Duration) -> Self {
+        self.stall_timeout = d;
+        self
     }
 
     pub fn for_host(engines_dir: PathBuf) -> Self {
@@ -80,8 +91,19 @@ impl EngineManager {
 
     pub fn executable_path(&self) -> Option<PathBuf> {
         let dir = self.engines_dir.join(&self.release().ok()?.version);
-        let rel = std::fs::read_to_string(dir.join(MARKER)).ok()?;
-        let exe = dir.join(rel.trim());
+        let raw = std::fs::read_to_string(dir.join(MARKER)).ok()?;
+        let rel = raw.trim();
+        // Marker chỉ được trỏ vào trong thư mục nhân: không rỗng, không tuyệt đối, không có "..".
+        let rel_path = Path::new(rel);
+        if rel.is_empty()
+            || rel_path.has_root()
+            || rel_path.is_absolute()
+            || rel_path.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+            || rel.split(['/', '\\']).any(|p| p == "..")
+        {
+            return None;
+        }
+        let exe = dir.join(rel);
         exe.exists().then_some(exe)
     }
 
@@ -101,7 +123,7 @@ impl EngineManager {
 
     async fn download_and_extract(&self, rel: &EngineRelease, tmp: &Path, dest: &Path, on_progress: &mut impl FnMut(u64, u64)) -> Result<PathBuf, EngineError> {
         let wrap = |e: String| EngineError(format!("Cài nhân thất bại: {e}"));
-        let client = reqwest::Client::builder().no_proxy().build().map_err(|e| wrap(e.to_string()))?;
+        let client = reqwest::Client::builder().no_proxy().connect_timeout(CONNECT_TIMEOUT).build().map_err(|e| wrap(e.to_string()))?;
         let res = client.get(&rel.url).send().await.map_err(|e| wrap(e.to_string()))?;
         if !res.status().is_success() {
             return Err(EngineError(format!("Tải nhân thất bại (HTTP {})", res.status().as_u16())));
@@ -111,7 +133,11 @@ impl EngineManager {
         let mut hash = Sha256::new();
         let mut received = 0u64;
         let mut stream = res.bytes_stream();
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let next = tokio::time::timeout(self.stall_timeout, stream.next())
+                .await
+                .map_err(|_| wrap("kết nối bị treo, không nhận thêm dữ liệu".into()))?;
+            let Some(chunk) = next else { break };
             let chunk = chunk.map_err(|e| wrap(e.to_string()))?;
             hash.update(&chunk);
             received += chunk.len() as u64;
@@ -214,6 +240,43 @@ mod tests {
         let m = EngineManager::new(d.path().into(), Some(rel(format!("{}/e.dmg", s.uri()), sha())), Arc::new(FakeExtract));
         assert_eq!(m.install(|_, _| {}).await.unwrap_err().to_string(), "Tải nhân thất bại (HTTP 404)");
         assert!(!d.path().join("1.2.3").exists());
+    }
+
+    #[test]
+    fn marker_must_stay_inside_engine_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let m = EngineManager::new(d.path().into(), Some(rel("http://x/e.dmg".into(), sha())), Arc::new(FakeExtract));
+        let v = d.path().join("1.2.3");
+        std::fs::create_dir_all(v.join("bin")).unwrap();
+        std::fs::write(v.join("bin").join("chrome"), b"").unwrap();
+        for bad in ["/bin/sh", "../x", "bin/../../x", "..\\x", "", "  \n"] {
+            std::fs::write(v.join(MARKER), bad).unwrap();
+            assert_eq!(m.executable_path(), None, "{bad:?}");
+        }
+        std::fs::write(v.join(MARKER), "bin/chrome\n").unwrap();
+        assert_eq!(m.executable_path(), Some(v.join("bin/chrome")));
+    }
+
+    #[tokio::test]
+    async fn stalled_download_fails_fast_and_leaves_nothing() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut c, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut c, &mut buf).await;
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nfake").await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let d = tempfile::tempdir().unwrap();
+        let m = EngineManager::new(d.path().into(), Some(rel(format!("http://127.0.0.1:{port}/e.dmg"), sha())), Arc::new(FakeExtract))
+            .with_stall_timeout(Duration::from_millis(300));
+        let t = std::time::Instant::now();
+        let e = m.install(|_, _| {}).await.unwrap_err();
+        assert!(e.to_string().starts_with("Cài nhân thất bại: "), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(listing(d.path()).is_empty());
     }
 
     #[tokio::test]

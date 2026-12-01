@@ -30,9 +30,20 @@ impl From<serde_json::Error> for CoreError {
     }
 }
 
+impl From<crate::engine::EngineError> for CoreError {
+    fn from(e: crate::engine::EngineError) -> Self {
+        CoreError::User(e.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_error_maps_to_user() {
+        let e: CoreError = crate::engine::EngineError("Cài nhân thất bại: x".into()).into();
+        assert!(matches!(&e, CoreError::User(m) if m == "Cài nhân thất bại: x"));
+    }
     #[test]
     fn user_error_shows_message_verbatim() {
         assert_eq!(CoreError::user("Không tìm thấy hồ sơ").to_string(), "Không tìm thấy hồ sơ");
