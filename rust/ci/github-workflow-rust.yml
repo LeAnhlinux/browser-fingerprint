@@ -20,6 +20,14 @@ jobs:
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
+      - name: Golden safeStorage (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/golden-ud"
+          GOLDEN_OUT="$RUNNER_TEMP/golden.json" GOLDEN_USER_DATA="$RUNNER_TEMP/golden-ud" packages/app/node_modules/.bin/electron rust/tools/golden-secrets/main.js
+          echo "GOLDEN_FILE=$RUNNER_TEMP/golden.json" >> "$GITHUB_ENV"
+          echo "GOLDEN_USER_DATA=$RUNNER_TEMP/golden-ud" >> "$GITHUB_ENV"
       - run: cargo test --manifest-path rust/Cargo.toml
       - run: cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
       - run: pnpm --filter @bf/core test
