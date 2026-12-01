@@ -71,9 +71,10 @@ struct Fake {
     ext_err: Option<String>,
     cmd: Mutex<Option<String>>,
     killed_pids: Mutex<Vec<u32>>,
+    bridge_panics: bool,
 }
 
-struct FakeBridge(Arc<AtomicUsize>);
+struct FakeBridge(Arc<AtomicUsize>, bool);
 #[async_trait]
 impl BridgeHandle for FakeBridge {
     fn url(&self) -> String {
@@ -81,6 +82,9 @@ impl BridgeHandle for FakeBridge {
     }
     async fn close(self: Box<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
+        if self.1 {
+            panic!("bridge close panic");
+        }
     }
 }
 struct FakeKeeper(Arc<AtomicUsize>);
@@ -94,7 +98,7 @@ impl KeeperHandle for FakeKeeper {
 impl LaunchHooks for Fake {
     async fn extension_dirs(&self, id: &str) -> Result<Vec<PathBuf>, LaunchError> {
         if let Some(e) = &self.ext_err {
-            return Err(LaunchError(e.clone()));
+            return Err(LaunchError::user(e.clone()));
         }
         Ok(self.exts.lock().unwrap().get(id).cloned().unwrap_or_default())
     }
@@ -138,7 +142,7 @@ impl LaunchHooks for Fake {
     }
     async fn open_bridge(&self, up: Upstream) -> std::io::Result<Box<dyn BridgeHandle>> {
         self.opened.lock().unwrap().push(up);
-        Ok(Box::new(FakeBridge(self.bridges_closed.clone())))
+        Ok(Box::new(FakeBridge(self.bridges_closed.clone(), self.bridge_panics)))
     }
     async fn check_reachable(&self, _h: &str, _p: u16) -> std::io::Result<()> {
         if self.unreachable {
@@ -330,7 +334,7 @@ async fn refuses_second_launch_while_running() {
     let p = profile(&env.store, named("a"));
     env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Hồ sơ đang chạy");
+    assert_eq!(err.message, "Hồ sơ đang chạy");
     assert_eq!(env.fake.calls.lock().unwrap().len(), 1);
 }
 
@@ -339,7 +343,7 @@ async fn engine_not_installed_errors() {
     let env = build(Fake::default(), Duration::ZERO, Duration::from_millis(500), Arc::new(Store::open_in_memory().unwrap()), Arc::new(NoEng));
     let p = profile(&env.store, named("a"));
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Chưa cài nhân trình duyệt");
+    assert_eq!(err.message, "Chưa cài nhân trình duyệt");
 }
 
 #[tokio::test]
@@ -363,7 +367,7 @@ async fn unreachable_proxy_does_not_start_engine() {
     let x = http_proxy(&env.store);
     let p = profile(&env.store, proxied("a", &x.id));
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Proxy 9.9.9.9:8080 không kết nối được");
+    assert_eq!(err.message, "Proxy 9.9.9.9:8080 không kết nối được");
     assert!(env.fake.calls.lock().unwrap().is_empty());
     assert_eq!(env.l.status(&p.id), None);
     assert!(!env.dir.path().join(&p.id).exists());
@@ -397,7 +401,7 @@ async fn engine_exit_before_cdp_errors_and_closes_bridge() {
     let x = http_proxy(&env.store);
     let p = profile(&env.store, proxied("a", &x.id));
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Nhân thoát ngay khi khởi động (mã 1)");
+    assert_eq!(err.message, "Nhân thoát ngay khi khởi động (mã 1)");
     assert_eq!(count(&env.fake.bridges_closed), 1);
     assert_eq!(env.l.status(&p.id), None);
 }
@@ -436,7 +440,7 @@ async fn spawn_error_is_fast_and_closes_bridge() {
     let p = profile(&env.store, proxied("a", &x.id));
     let t0 = std::time::Instant::now();
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Không chạy được nhân trình duyệt: spawn ENOENT");
+    assert_eq!(err.message, "Không chạy được nhân trình duyệt: spawn ENOENT");
     assert!(t0.elapsed() < Duration::from_millis(1000));
     assert_eq!(env.fake.calls.lock().unwrap().len(), 1);
     assert_eq!(count(&env.fake.bridges_closed), 1);
@@ -456,7 +460,7 @@ async fn failure_after_engine_started_kills_and_allows_retry() {
     let side = rusqlite::Connection::open(&db).unwrap();
     side.execute_batch("CREATE TRIGGER fail_update BEFORE UPDATE ON profile BEGIN SELECT RAISE(ABORT, 'db hỏng'); END;").unwrap();
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert!(err.0.contains("db hỏng"), "{}", err.0);
+    assert!(err.message.contains("db hỏng"), "{}", err.message);
     assert_eq!(count(&env.fake.terminated), 1);
     assert_eq!(count(&env.fake.bridges_closed), 1);
     assert_eq!(env.l.status(&p.id), None);
@@ -548,7 +552,7 @@ async fn stop_all_waits_inflight_and_refuses_new() {
     assert!(!env.l.is_active(&p.id));
     let _ = pending.await;
     let err = env.l.launch(&q.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Ứng dụng đang thoát");
+    assert_eq!(err.message, "Ứng dụng đang thoát");
     assert!(env.l.launch(&q.id, LaunchOptions::default()).await.is_err());
     assert_eq!(env.fake.calls.lock().unwrap().len(), 1);
 }
@@ -597,7 +601,7 @@ async fn extension_path_with_comma_rejected_before_spawn() {
     let p = profile(&env.store, named("a"));
     env.fake.exts.lock().unwrap().insert(p.id.clone(), vec!["/data/a,b/e1".into()]);
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Đường dẫn extension chứa dấu phẩy nên nhân không nạp được");
+    assert_eq!(err.message, "Đường dẫn extension chứa dấu phẩy nên nhân không nạp được");
     assert!(env.fake.calls.lock().unwrap().is_empty());
     assert!(!env.l.is_active(&p.id));
 }
@@ -607,7 +611,7 @@ async fn extension_dirs_error_fails_launch_without_leftover_state() {
     let env = setup(Fake { ext_err: Some("Thiếu file của extension".into()), ..Default::default() }, Duration::ZERO);
     let p = profile(&env.store, named("a"));
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Thiếu file của extension");
+    assert_eq!(err.message, "Thiếu file của extension");
     assert!(env.fake.calls.lock().unwrap().is_empty());
     assert!(!env.l.is_active(&p.id));
 }
@@ -643,7 +647,7 @@ async fn screen_keeper_failure_does_not_run() {
     let env = setup(Fake { keep_fails: true, ..Default::default() }, Duration::ZERO);
     let p = profile(&env.store, NewProfile { name: "b".into(), screen_width: Some(1920), screen_height: Some(1080), ..Default::default() });
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Không đặt được màn hình giả: hỏng");
+    assert_eq!(err.message, "Không đặt được màn hình giả: hỏng");
     assert_eq!(count(&env.fake.terminated), 1);
     assert!(!env.l.is_active(&p.id));
 }
@@ -735,7 +739,67 @@ async fn webrtc_keeper_failure_does_not_run() {
     let x = http_proxy(&env.store);
     let p = profile(&env.store, proxied("a", &x.id));
     let err = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap_err();
-    assert_eq!(err.0, "Không đặt được WebRTC giả: hỏng");
+    assert_eq!(err.message, "Không đặt được WebRTC giả: hỏng");
     assert_eq!(count(&env.fake.terminated), 1);
     assert_eq!(count(&env.fake.bridges_closed), 1);
+}
+
+// ---- Fix round 1 ----
+
+#[tokio::test]
+async fn dropped_launch_future_does_not_orphan_engine() {
+    let env = setup(Fake { delay_cdp: Some(Duration::from_millis(150)), ..Default::default() }, Duration::ZERO);
+    let x = http_proxy(&env.store);
+    let p = profile(&env.store, proxied("a", &x.id));
+    let r = tokio::time::timeout(Duration::from_millis(40), env.l.launch(&p.id, LaunchOptions::default())).await;
+    assert!(r.is_err());
+    tick(500).await;
+    // Hoặc đã đăng ký, hoặc đã rollback hoàn toàn; không bao giờ spawn rồi không theo dõi.
+    if env.l.status(&p.id).is_some() {
+        env.l.stop(&p.id).await;
+        assert_eq!(count(&env.fake.terminated), 1);
+    } else {
+        assert_eq!(count(&env.fake.terminated), 1);
+    }
+    assert_eq!(count(&env.fake.bridges_closed), 1);
+    assert!(!env.l.is_active(&p.id));
+    assert_eq!(env.l.status(&p.id), None);
+}
+
+#[tokio::test]
+async fn dropped_stop_future_still_kills_after_kill_after() {
+    let env = build(Fake { close_hangs: true, ..Default::default() }, Duration::ZERO, Duration::from_millis(30), Arc::new(Store::open_in_memory().unwrap()), Arc::new(Eng));
+    let p = profile(&env.store, named("a"));
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    let r = tokio::time::timeout(Duration::from_millis(1), env.l.stop(&p.id)).await;
+    assert!(r.is_err());
+    tick(200).await;
+    assert_eq!(count(&env.fake.killed), 1);
+    assert_eq!(env.l.status(&p.id), None);
+}
+
+#[tokio::test]
+async fn internal_errors_map_to_core_internal() {
+    let env = setup(Fake::default(), Duration::ZERO);
+    let err = env.l.launch("khong-co", LaunchOptions::default()).await.unwrap_err();
+    assert!(!err.internal);
+    assert!(matches!(bf_core::error::CoreError::from(err), bf_core::error::CoreError::User(m) if m == "Không tìm thấy hồ sơ"));
+    let e = LaunchError::internal("x");
+    assert!(matches!(bf_core::error::CoreError::from(e), bf_core::error::CoreError::Internal(_)));
+}
+
+#[tokio::test]
+async fn panic_in_cleanup_still_removes_entry_and_emits_change() {
+    let env = setup(Fake { bridge_panics: true, ..Default::default() }, Duration::ZERO);
+    let x = http_proxy(&env.store);
+    let p = profile(&env.store, proxied("a", &x.id));
+    let mut rx = env.l.subscribe();
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    env.l.stop(&p.id).await;
+    assert_eq!(env.l.status(&p.id), None);
+    let mut n = 0;
+    while rx.try_recv().is_ok() {
+        n += 1;
+    }
+    assert_eq!(n, 2);
 }

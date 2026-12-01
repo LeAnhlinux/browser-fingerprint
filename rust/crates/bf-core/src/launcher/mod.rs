@@ -39,21 +39,40 @@ pub struct LaunchOptions {
     pub headless: bool,
 }
 
+/// `internal`: lỗi hệ thống (store, tệp, giải mã, panic), không phải thông báo dành cho người dùng.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchError(pub String);
+pub struct LaunchError {
+    pub message: String,
+    pub internal: bool,
+}
+impl LaunchError {
+    pub fn user(m: impl Into<String>) -> Self {
+        LaunchError { message: m.into(), internal: false }
+    }
+    pub fn internal(m: impl Into<String>) -> Self {
+        LaunchError { message: m.into(), internal: true }
+    }
+}
 impl std::fmt::Display for LaunchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 impl std::error::Error for LaunchError {}
 impl From<LaunchError> for crate::error::CoreError {
     fn from(e: LaunchError) -> Self {
-        crate::error::CoreError::User(e.0)
+        if e.internal {
+            crate::error::CoreError::Internal(e.message)
+        } else {
+            crate::error::CoreError::User(e.message)
+        }
     }
 }
 fn le(m: impl Into<String>) -> LaunchError {
-    LaunchError(m.into())
+    LaunchError::user(m)
+}
+fn li(m: impl ToString) -> LaunchError {
+    LaunchError::internal(m.to_string())
 }
 
 pub trait EngineInfo: Send + Sync {
@@ -202,13 +221,6 @@ async fn wait_cleaned(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|v| *v).await.map(|_| ());
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Tài nguyên của một lần khởi chạy dở dang; lỗi thì `rollback` dọn hết.
 #[derive(Default)]
 struct Held {
@@ -230,6 +242,25 @@ impl Drop for StartGuard {
             st.inflight = st.inflight.saturating_sub(1);
         }
         self.launcher.idle.notify_waiters();
+    }
+}
+
+struct CleanupGuard {
+    launcher: Arc<Launcher>,
+    id: String,
+    run_id: u64,
+    cleaned: watch::Sender<bool>,
+}
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        {
+            let mut st = self.launcher.st();
+            if st.runs.get(&self.id).map(|e| e.run_id) == Some(self.run_id) {
+                st.runs.remove(&self.id);
+            }
+        }
+        self.launcher.emit(&self.id);
+        self.cleaned.send_replace(true);
     }
 }
 
@@ -257,6 +288,8 @@ impl Launcher {
         let _ = self.events.send(id.to_string());
     }
 
+    /// Phát profile id mỗi khi trạng thái đổi. Receiver có thể nhận `RecvError::Lagged`
+    /// khi đọc chậm; hãy coi đó là "làm mới tất cả".
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
         self.events.subscribe()
     }
@@ -287,14 +320,24 @@ impl Launcher {
             st.starting.insert(id.to_string());
             st.inflight += 1;
         }
-        let _guard = StartGuard { launcher: self.clone(), id: id.to_string() };
-        let mut held = Held::default();
-        match self.do_launch(id, opts, &mut held).await {
-            Ok(info) => Ok(info),
-            Err(e) => {
-                self.rollback(id, held).await;
-                Err(e)
+        let guard = StartGuard { launcher: self.clone(), id: id.to_string() };
+        // Chạy trong task riêng: bỏ future của người gọi không làm mồ côi nhân/cầu proxy.
+        let this = self.clone();
+        let id = id.to_string();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let mut held = Held::default();
+            match this.do_launch(&id, opts, &mut held).await {
+                Ok(info) => Ok(info),
+                Err(e) => {
+                    this.rollback(&id, held).await;
+                    Err(e)
+                }
             }
+        });
+        match task.await {
+            Ok(r) => r,
+            Err(_) => Err(LaunchError::internal("Lỗi nội bộ")),
         }
     }
 
@@ -302,8 +345,8 @@ impl Launcher {
         if let Some(k) = &held.keeper {
             k.close();
         }
-        if let Some(t) = &held.terminate {
-            t();
+        if let Some(t) = held.terminate.clone() {
+            let _ = tokio::task::spawn_blocking(move || t()).await;
         }
         if let Some(b) = held.bridge {
             b.close().await;
@@ -312,7 +355,7 @@ impl Launcher {
     }
 
     async fn do_launch(self: &Arc<Self>, id: &str, opts: LaunchOptions, held: &mut Held) -> Result<RunInfo, LaunchError> {
-        let profile = self.store.lock().get_profile(id).map_err(|e| le(e.to_string()))?;
+        let profile = self.store.lock().get_profile(id).map_err(li)?;
         let profile = profile.ok_or_else(|| le("Không tìm thấy hồ sơ"))?;
         let exe = self.engine.executable_path().ok_or_else(|| le("Chưa cài nhân trình duyệt"))?;
         let dir = self.cfg.profiles_dir.join(id);
@@ -336,18 +379,18 @@ impl Launcher {
         let mut exit_ip: Option<tokio::task::JoinHandle<Option<String>>> = None;
         let mut last_ip: Option<String> = None;
         if let Some(proxy_id) = &profile.proxy_id {
-            let proxy = self.store.lock().get_proxy(proxy_id).map_err(|e| le(e.to_string()))?;
+            let proxy = self.store.lock().get_proxy(proxy_id).map_err(li)?;
             let proxy = proxy.ok_or_else(|| le("Proxy của hồ sơ không còn tồn tại"))?;
             let port = u16::try_from(proxy.port).map_err(|_| le(format!("Proxy {}:{} không kết nối được", proxy.host, proxy.port)))?;
             if self.hooks.check_reachable(&proxy.host, port).await.is_err() {
                 return Err(le(format!("Proxy {}:{} không kết nối được", proxy.host, proxy.port)));
             }
             let password = match &proxy.password_encrypted {
-                Some(p) if !p.is_empty() => Some(self.secrets.decrypt(p).map_err(|e| le(e.to_string()))?),
+                Some(p) if !p.is_empty() => Some(self.secrets.decrypt(p).map_err(li)?),
                 _ => None,
             };
             let upstream = Upstream { protocol: proxy.protocol, host: proxy.host.clone(), port, username: proxy.username.clone(), password };
-            let bridge = self.hooks.open_bridge(upstream.clone()).await.map_err(|e| le(e.to_string()))?;
+            let bridge = self.hooks.open_bridge(upstream.clone()).await.map_err(li)?;
             args.push(format!("--proxy-server={}", bridge.url()));
             held.bridge = Some(bridge);
             // Tra IP ra ngoài của proxy song song với lúc nhân khởi động, để WebRTC giả hiện đúng IP này
@@ -364,7 +407,7 @@ impl Launcher {
             }));
         }
         // Chỉ tạo thư mục dữ liệu sau khi các kiểm tra proxy đã qua.
-        tokio::fs::create_dir_all(&dir).await.map_err(|e| le(e.to_string()))?;
+        tokio::fs::create_dir_all(&dir).await.map_err(li)?;
         let _ = tokio::fs::remove_file(dir.join(CDP_FILE)).await;
         let child = self.hooks.spawn(&exe, &args).map_err(|e| le(format!("Không chạy được nhân trình duyệt: {e}")))?;
         held.terminate = Some(child.terminate.clone());
@@ -392,7 +435,7 @@ impl Launcher {
             None => None,
         };
         let script = match ip {
-            Some(ip) => Some(webrtc_spoof_script(&ip).map_err(|e| le(e.to_string()))?),
+            Some(ip) => Some(webrtc_spoof_script(&ip).map_err(li)?),
             None => None,
         };
         // Gắn vào tab thất bại thì không chạy, như proxy: thà không mở còn hơn lộ màn hình thật.
@@ -406,9 +449,9 @@ impl Launcher {
             held.keeper = Some(keeper);
         }
         // Mọi bước có thể lỗi phải xong trước khi đăng ký chạy, để rollback dọn đúng.
-        tokio::fs::write(dir.join(RUN_FILE), serde_json::json!({ "pid": info.pid }).to_string()).await.map_err(|e| le(e.to_string()))?;
-        let version = self.engine.version().map_err(le)?;
-        self.store.lock().mark_launched(id, &version).map_err(|e| le(e.to_string()))?;
+        tokio::fs::write(dir.join(RUN_FILE), serde_json::json!({ "pid": info.pid }).to_string()).await.map_err(li)?;
+        let version = self.engine.version().map_err(li)?;
+        self.store.lock().mark_launched(id, &version).map_err(li)?;
         if exit.borrow().is_some() {
             return Err(le("Nhân đã thoát trong lúc khởi động"));
         }
@@ -429,6 +472,8 @@ impl Launcher {
         let run_dir = dir.clone();
         let mut exit_rx = exit;
         tokio::spawn(async move {
+            // Gỡ khỏi danh sách, phát sự kiện, báo xong: chạy cả khi một bước dọn dẹp bị panic.
+            let _fin = CleanupGuard { launcher: this.clone(), id: pid_s.clone(), run_id, cleaned: cleaned_tx };
             let code = wait_exit(&mut exit_rx).await;
             if let Some(k) = keeper {
                 k.close();
@@ -438,14 +483,6 @@ impl Launcher {
                 b.close().await;
             }
             let _ = tokio::fs::remove_file(run_dir.join(RUN_FILE)).await;
-            {
-                let mut st = this.st();
-                if st.runs.get(&pid_s).map(|e| e.run_id) == Some(run_id) {
-                    st.runs.remove(&pid_s);
-                }
-            }
-            this.emit(&pid_s);
-            cleaned_tx.send_replace(true);
         });
         if !info.headless {
             self.watch_windows(id.to_string(), run_id, info.cdp_port, cleaned_rx);
@@ -507,25 +544,33 @@ impl Launcher {
             st.runs.get(id).map(|e| (e.info.cdp_url.clone(), e.terminate.clone(), e.kill.clone(), e.cleaned.clone()))
         };
         let Some((url, terminate, kill, cleaned)) = found else { return };
-        // Hẹn giờ SIGKILL trước, để lệnh đóng qua CDP có treo thì stop() vẫn có giới hạn thời gian.
+        // Cả chuỗi dừng chạy trong task riêng: người gọi bị huỷ cũng không làm mất hẹn giờ SIGKILL.
+        let hooks = self.hooks.clone();
         let after = self.cfg.kill_after;
-        let _timer = AbortOnDrop(tokio::spawn(async move {
-            tokio::time::sleep(after).await;
-            kill();
-        }));
-        let close = async {
-            if self.hooks.close_browser(&url).await.is_err() {
-                let t = terminate.clone();
-                let _ = tokio::task::spawn_blocking(move || t()).await;
+        let task = tokio::spawn(async move {
+            // Hẹn giờ SIGKILL trước, để lệnh đóng qua CDP có treo thì stop() vẫn có giới hạn thời gian.
+            let mut c0 = cleaned.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tokio::time::sleep(after) => kill(),
+                    _ = wait_cleaned(&mut c0) => {}
+                }
+            });
+            let close = async {
+                if hooks.close_browser(&url).await.is_err() {
+                    let t = terminate.clone();
+                    let _ = tokio::task::spawn_blocking(move || t()).await;
+                }
+            };
+            let mut c1 = cleaned.clone();
+            tokio::select! {
+                _ = close => {}
+                _ = wait_cleaned(&mut c1) => {}
             }
-        };
-        let mut c1 = cleaned.clone();
-        tokio::select! {
-            _ = close => {}
-            _ = wait_cleaned(&mut c1) => {}
-        }
-        let mut c2 = cleaned;
-        wait_cleaned(&mut c2).await;
+            let mut c2 = cleaned;
+            wait_cleaned(&mut c2).await;
+        });
+        let _ = task.await;
     }
 
     pub async fn stop_all(&self) {
