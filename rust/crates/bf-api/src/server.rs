@@ -210,9 +210,9 @@ fn id_of(v: &Value) -> String {
     v.get("id").and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-/// Dạng `RegExp.source` của Node cho route, ví dụ `^\/v1\/profiles\/([^\/]+)$`.
+/// Dạng `RegExp.source` của Node cho route, ví dụ `^\/v1\/profiles\/([^/]+)$`.
 fn route_source(pattern: &str) -> String {
-    let parts: Vec<&str> = pattern.split('/').map(|p| if p == "{id}" { "([^\\/]+)" } else { p }).collect();
+    let parts: Vec<&str> = pattern.split('/').map(|p| if p == "{id}" { "([^/]+)" } else { p }).collect();
     format!("^\\/v1\\/{}$", parts.join("\\/"))
 }
 
@@ -357,8 +357,7 @@ async fn read_json(req: Request<Incoming>) -> Result<Option<Value>, Fail> {
             }
         }
     }
-    let too_large = deadline.is_some();
-    if too_large {
+    if deadline.is_some() {
         return Err(http_err(413, "Nội dung quá lớn (tối đa 6 MB)"));
     }
     let bytes = Bytes::from(buf);

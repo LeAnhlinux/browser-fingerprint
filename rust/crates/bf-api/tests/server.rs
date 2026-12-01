@@ -109,7 +109,7 @@ async fn every_response_has_safe_headers() {
     s.close().await;
 }
 
-// 'đường dẫn lạ 404, sai phương thức 405' 
+// 'đường dẫn lạ 404, sai phương thức 405'
 #[tokio::test]
 async fn unknown_path_404_wrong_method_405() {
     let s = start(FakeCore::new()).await;
@@ -316,7 +316,7 @@ async fn on_error_route_with_id_is_regexp_source() {
     assert_eq!(http(srv.port, "GET", "/v1/profiles/abc", Req::default()).await.status, 500);
     assert_eq!(http(srv.port, "GET", "/v1/info", Req::default()).await.status, 500);
     let routes: Vec<String> = seen.lock().unwrap().iter().map(|i| i.route.clone()).collect();
-    assert_eq!(routes, [r"^\/v1\/profiles\/([^\/]+)$", r"^\/v1\/info$"]);
+    assert_eq!(routes, [r"^\/v1\/profiles\/([^/]+)$", r"^\/v1\/info$"]);
     srv.close().await;
 }
 
