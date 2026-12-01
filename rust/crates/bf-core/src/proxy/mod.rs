@@ -1,0 +1,48 @@
+use crate::types::ProxyProtocol;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+/// Proxy thật mà cầu nối và bộ kiểm tra đi qua (mật khẩu đã giải mã).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    pub protocol: ProxyProtocol,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+fn enc(s: &str) -> String {
+    // Giống encodeURIComponent: giữ chữ, số và -_.!~*'()
+    const KEEP: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'!').remove(b'~').remove(b'*').remove(b'\'').remove(b'(').remove(b')');
+    utf8_percent_encode(s, KEEP).to_string()
+}
+
+impl Upstream {
+    /// "socks5h" để proxy tự phân giải tên miền (bản Node đã sửa lộ DNS theo cách này).
+    pub fn url(&self) -> String {
+        let scheme = match self.protocol {
+            ProxyProtocol::Http => "http",
+            ProxyProtocol::Socks5 => "socks5h",
+        };
+        let auth = match &self.username {
+            Some(u) => format!("{}:{}@", enc(u), enc(self.password.as_deref().unwrap_or(""))),
+            None => String::new(),
+        };
+        format!("{scheme}://{auth}{}:{}", self.host, self.port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_url_like_node_with_socks5h() {
+        let s = Upstream { protocol: ProxyProtocol::Socks5, host: "h".into(), port: 1080, username: Some("u@x".into()), password: Some("p:1".into()) };
+        assert_eq!(s.url(), "socks5h://u%40x:p%3A1@h:1080");
+        let h = Upstream { protocol: ProxyProtocol::Http, host: "h".into(), port: 8080, username: None, password: None };
+        assert_eq!(h.url(), "http://h:8080");
+        let no_pw = Upstream { protocol: ProxyProtocol::Http, host: "h".into(), port: 1, username: Some("u".into()), password: None };
+        assert_eq!(no_pw.url(), "http://u:@h:1");
+    }
+}
