@@ -59,9 +59,13 @@ impl ProxyBridge {
                     _ = &mut stopped => break,
                     Some(_) = conns.join_next(), if !conns.is_empty() => {}
                     accepted = listener.accept() => {
-                        if let Ok((client, _)) = accepted {
-                            let up = up.clone();
-                            conns.spawn(async move { let _ = handle(client, up, to).await; });
+                        match accepted {
+                            Ok((client, _)) => {
+                                let up = up.clone();
+                                conns.spawn(async move { let _ = handle(client, up, to).await; });
+                            }
+                            // Lỗi accept (vd hết fd): nghỉ ngắn để không quay vòng bận.
+                            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                         }
                     }
                 }
