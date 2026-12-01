@@ -3,11 +3,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { serve, testSecrets } from '../src/serve';
+import { defaultDataDir } from '../src/token';
 
 describe('serve (bf-serve)', () => {
   it('từ chối chạy nếu không có BF_TEST_SECRETS=1', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'bf-serve-'));
     await expect(serve({ dataDir, port: 0, env: {} })).rejects.toThrow('bf-serve chỉ dùng cho test: cần BF_TEST_SECRETS=1');
+  });
+
+  it('từ chối chạy trên thư mục dữ liệu thật của app', async () => {
+    await expect(serve({ dataDir: defaultDataDir(), port: 0, env: { BF_TEST_SECRETS: '1' } })).rejects.toThrow('bf-serve không được chạy trên thư mục dữ liệu thật của app');
   });
 
   it('dựng API trên thư mục tạm, tạo token 600, trả lời /v1/info', async () => {

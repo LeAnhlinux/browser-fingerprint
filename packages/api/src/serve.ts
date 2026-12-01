@@ -1,6 +1,7 @@
 import { Core, type SecretBox } from '@bf/core';
 import { startApiServer } from './server';
-import { loadOrCreateToken, tokenPath } from './token';
+import { resolve } from 'node:path';
+import { defaultDataDir, loadOrCreateToken, tokenPath } from './token';
 
 export interface ServeOptions {
   dataDir: string;
@@ -25,6 +26,7 @@ export const testSecrets: SecretBox = {
 /** Dựng Core và API HTTP không cần Electron, cho bộ test hộp đen. Không bao giờ dùng với dữ liệu thật. */
 export async function serve(opts: ServeOptions): Promise<ServeHandle> {
   if (opts.env.BF_TEST_SECRETS !== '1') throw new Error('bf-serve chỉ dùng cho test: cần BF_TEST_SECRETS=1');
+  if (resolve(opts.dataDir) === resolve(defaultDataDir())) throw new Error('bf-serve không được chạy trên thư mục dữ liệu thật của app');
   const core = new Core({
     dataDir: opts.dataDir,
     secrets: testSecrets,
