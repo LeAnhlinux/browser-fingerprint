@@ -2,7 +2,7 @@ use thiserror::Error;
 
 /// Lỗi của lõi. `User` mang thông báo tiếng Việt cho người dùng (giữ nguyên chữ như bản Node);
 /// `Internal` là lỗi hệ thống, không bao giờ đưa chi tiết ra ngoài API.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum CoreError {
     #[error("{0}")]
     User(String),

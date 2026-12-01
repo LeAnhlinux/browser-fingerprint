@@ -301,6 +301,18 @@ impl Launcher {
         hooks: Arc<dyn LaunchHooks>,
     ) -> Arc<Launcher> {
         let (events, _) = broadcast::channel(256);
+        Self::with_events(store, engine, secrets, config, hooks, events)
+    }
+
+    /// Như `new` nhưng phát sự kiện vào kênh có sẵn (Core dùng chung kênh "change").
+    pub fn with_events(
+        store: Arc<Store>,
+        engine: Arc<dyn EngineInfo>,
+        secrets: Arc<dyn SecretBox>,
+        config: LauncherConfig,
+        hooks: Arc<dyn LaunchHooks>,
+        events: broadcast::Sender<String>,
+    ) -> Arc<Launcher> {
         Arc::new(Launcher { store, engine, secrets, cfg: config, hooks, state: Mutex::new(State::default()), idle: Notify::new(), events })
     }
 

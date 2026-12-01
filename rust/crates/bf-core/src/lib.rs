@@ -15,3 +15,5 @@ pub mod launcher;
 pub mod fingerprint_probe;
 pub mod cookies;
 pub mod extensions;
+pub mod facade;
+pub use facade::Core;
