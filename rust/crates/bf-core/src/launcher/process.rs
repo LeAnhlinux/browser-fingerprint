@@ -1,3 +1,6 @@
+//! Task 5 uses `terminate` for normal stop/failure cleanup (SIGTERM on Unix, like Node's
+//! `child.kill()`) and `kill` (SIGKILL) only after the `kill_after` timer.
+
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -9,6 +12,9 @@ pub const CDP_FILE: &str = "DevToolsActivePort";
 
 pub struct SpawnedChild {
     pub pid: u32,
+    /// SIGTERM on Unix (only while the child is still running); forced kill on Windows.
+    pub terminate: Arc<dyn Fn() + Send + Sync>,
+    /// SIGKILL.
     pub kill: Arc<dyn Fn() + Send + Sync>,
     /// None: đang chạy. Some(code): đã thoát (code None khi bị tín hiệu diệt).
     pub exit: watch::Receiver<Option<Option<i32>>>,
@@ -30,7 +36,19 @@ pub fn spawn_engine(exe: &Path, args: &[String]) -> std::io::Result<SpawnedChild
             }
         }
     });
-    Ok(SpawnedChild { pid, kill: Arc::new(move || { let _ = kill_tx.send(()); }), exit: exit_rx })
+    let term_rx = exit_rx.clone();
+    let term_kill = kill_tx.clone();
+    let terminate: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if term_rx.borrow().is_some() {
+            return;
+        }
+        if cfg!(windows) {
+            let _ = term_kill.send(());
+        } else {
+            kill_pid(pid);
+        }
+    });
+    Ok(SpawnedChild { pid, terminate, kill: Arc::new(move || { let _ = kill_tx.send(()); }), exit: exit_rx })
 }
 
 pub async fn pid_command(pid: u32) -> Option<String> {
@@ -142,10 +160,17 @@ mod tests {
         let long = spawn_engine(Path::new("/bin/sleep"), &["30".into()]).unwrap();
         let cmd = pid_command(long.pid).await.unwrap();
         assert!(cmd.contains("sleep 30"), "{cmd}");
-        (long.kill)();
         let _guard = KillOnDrop(long.pid);
+        (long.terminate)();
         let mut e2 = long.exit.clone();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async { loop { if e2.borrow().is_some() { break; } e2.changed().await.unwrap(); } }).await.unwrap();
+        let code = tokio::time::timeout(std::time::Duration::from_secs(5), async { loop { if let Some(c) = *e2.borrow() { break c; } e2.changed().await.unwrap(); } }).await.unwrap();
+        assert_eq!(code, None);
+        let k = spawn_engine(Path::new("/bin/sleep"), &["30".into()]).unwrap();
+        let _g2 = KillOnDrop(k.pid);
+        (k.kill)();
+        let mut e3 = k.exit.clone();
+        let code = tokio::time::timeout(std::time::Duration::from_secs(5), async { loop { if let Some(c) = *e3.borrow() { break c; } e3.changed().await.unwrap(); } }).await.unwrap();
+        assert_eq!(code, None);
         assert!(pid_command(999_999).await.is_none());
         assert!(spawn_engine(Path::new("/khong/co/file"), &[]).is_err());
     }
