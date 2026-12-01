@@ -125,7 +125,6 @@ pub struct CoreInfo {
 }
 
 /// Phần trạng thái mà cả Core và hook mở hồ sơ (`CoreLaunchHooks`) đều cần.
-#[allow(dead_code)] // các trường dùng ở Task 6-11
 pub(crate) struct Shared {
     pub(crate) store: Arc<Store>,
     pub(crate) secrets: Arc<dyn SecretBox>,
@@ -136,7 +135,7 @@ pub(crate) struct Shared {
     pub(crate) capmonster_installing: Mutex<Option<SharedFut<Extension>>>,
 }
 
-#[allow(dead_code)] // các trường dùng ở Task 6-11
+#[allow(dead_code)] // capmonster, cookie_busy, capmonster_solving dùng ở Task 9-11
 pub struct Core {
     pub(crate) shared: Arc<Shared>,
     pub(crate) store: Arc<Store>,
