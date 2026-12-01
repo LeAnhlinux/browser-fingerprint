@@ -156,6 +156,7 @@ dependencies = [
 name = "bf-cli"
 version = "2.0.0-dev"
 dependencies = [
+ "async-trait",
  "bf-api",
  "tokio",
 ]

@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 bf-api = { path = "../bf-api", default-features = false }
 tokio.workspace = true
+async-trait.workspace = true

@@ -145,7 +145,7 @@ impl ApiClient {
     }
     /// Chờ dư hơn thời gian giải để app (luôn dừng trong timeoutMs) kịp trả lỗi hết giờ của chính nó.
     pub async fn solve_captcha(&self, task: &Value, timeout_ms: Option<u64>) -> Result<Value, ApiError> {
-        let wait = self.timeout.max(Duration::from_millis(timeout_ms.unwrap_or(SOLVE_TIMEOUT_DEFAULT_MS) + 30_000));
+        let wait = self.timeout.max(Duration::from_millis(timeout_ms.unwrap_or(SOLVE_TIMEOUT_DEFAULT_MS).saturating_add(30_000)));
         let body = match timeout_ms {
             None => json!({ "task": task }),
             Some(ms) => json!({ "task": task, "timeoutMs": ms }),
