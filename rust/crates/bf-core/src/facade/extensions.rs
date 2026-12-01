@@ -38,9 +38,11 @@ struct Busy {
     id: String,
 }
 impl Busy {
-    fn new(shared: &Arc<Shared>, id: &str) -> Busy {
-        shared.extensions_busy.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
-        Busy { shared: shared.clone(), id: id.to_string() }
+    fn new(shared: &Arc<Shared>, id: &str) -> Result<Busy> {
+        if !shared.extensions_busy.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
+            return Err(user("Extension này đang được cập nhật"));
+        }
+        Ok(Busy { shared: shared.clone(), id: id.to_string() })
     }
 }
 impl Drop for Busy {
@@ -75,8 +77,8 @@ impl Core {
     /// Thay toàn bộ file của extension bằng thư mục `work`, ngay tại thư mục cũ: đường dẫn và khoá manifest giữ nguyên,
     /// nên ID extension, dữ liệu của nó trong từng hồ sơ và việc gán cho nhóm/hồ sơ đều còn.
     pub(crate) async fn replace_extension_dir(&self, existing: &Extension, work: &Path, meta: &ExtensionMeta) -> Result<Extension> {
+        let busy = Busy::new(&self.shared, &existing.id)?;
         self.assert_extension_idle(existing)?;
-        let busy = Busy::new(&self.shared, &existing.id);
         let dir = self.extensions_dir().join(&existing.id);
         let (d, w) = (dir.clone(), work.to_path_buf());
         let swapped = blocking(move || {
@@ -102,7 +104,13 @@ impl Core {
     }
 
     /// Cập nhật một extension bằng bản mới (.crx, .zip hoặc thư mục). Giữ nguyên ID: .crx của extension khác (khoá khác) bị từ chối.
-    pub async fn update_extension_files(&self, id: &str, source: &Path) -> Result<ExtensionUpdate> {
+    pub async fn update_extension_files(self: &Arc<Self>, id: &str, source: &Path) -> Result<ExtensionUpdate> {
+        // Chạy trong task riêng: người gọi bị huỷ thì việc thay file và cập nhật DB vẫn xong, thư mục tạm vẫn được dọn.
+        let (this, id, source) = (self.clone(), id.to_string(), source.to_path_buf());
+        tokio::spawn(async move { this.do_update_extension_files(&id, &source).await }).await.map_err(|e| CoreError::Internal(e.to_string()))?
+    }
+
+    async fn do_update_extension_files(&self, id: &str, source: &Path) -> Result<ExtensionUpdate> {
         if source.as_os_str().is_empty() {
             return Err(user(BAD_ARGS));
         }
@@ -136,7 +144,12 @@ impl Core {
     }
 
     /// Chỉ gọi sau hộp thoại chọn file của hệ điều hành; không đưa vào danh sách lệnh của giao diện.
-    pub async fn add_extension(&self, source: &Path) -> Result<Extension> {
+    pub async fn add_extension(self: &Arc<Self>, source: &Path) -> Result<Extension> {
+        let (this, source) = (self.clone(), source.to_path_buf());
+        tokio::spawn(async move { this.do_add_extension(&source).await }).await.map_err(|e| CoreError::Internal(e.to_string()))?
+    }
+
+    async fn do_add_extension(&self, source: &Path) -> Result<Extension> {
         if source.as_os_str().is_empty() {
             return Err(user(BAD_ARGS));
         }

@@ -220,7 +220,13 @@ impl Core {
                     rows.push(row);
                     seen.insert(key);
                 }
-                Err(e) => errors.push(ProxyParseError { line: item.line, reason: e.to_string() }),
+                Err(e) => {
+                    let reason = match e {
+                        crate::error::CoreError::Internal(_) => "Không mã hoá được mật khẩu".to_string(),
+                        e => e.to_string(),
+                    };
+                    errors.push(ProxyParseError { line: item.line, reason });
+                }
             }
         }
         // Một transaction: lỗi lưu trữ thật sự làm hỏng cả lần nhập, không đổi gì.

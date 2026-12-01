@@ -37,6 +37,13 @@ impl Drop for Solving<'_> {
     }
 }
 
+struct ClearInstalling(Arc<Core>);
+impl Drop for ClearInstalling {
+    fn drop(&mut self) {
+        *self.0.shared.capmonster_installing.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 impl Core {
     pub(crate) fn capmonster_extensions(&self) -> Result<Vec<Extension>> {
         let list = self.store.lock().list_extensions()?;
@@ -108,9 +115,9 @@ impl Core {
                 None => {
                     let this = self.clone();
                     let f = async move {
-                        let r = this.do_install_capmonster().await;
-                        *this.shared.capmonster_installing.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        r
+                        // Guard dọn ô kể cả khi việc cài bị panic.
+                        let _clear = ClearInstalling(this.clone());
+                        this.do_install_capmonster().await
                     }
                     .boxed()
                     .shared();

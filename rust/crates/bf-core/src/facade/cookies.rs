@@ -61,7 +61,7 @@ fn result_of(parsed: &CookieParseResult, to_set: usize, imported: usize) -> Cook
 
 async fn stored_cookies(cdp: &Arc<dyn CdpCalls>) -> Result<Vec<CdpCookie>> {
     let stored = cdp.call("Storage.getCookies", json!({})).await.map_err(cdp_err)?;
-    Ok(serde_json::from_value(stored.get("cookies").cloned().unwrap_or(Value::Array(vec![])))?)
+    serde_json::from_value(stored.get("cookies").cloned().unwrap_or(Value::Array(vec![]))).map_err(|_| CoreError::Internal("Phản hồi cookie từ nhân không hợp lệ".into()))
 }
 
 impl Core {
@@ -164,7 +164,7 @@ impl Core {
             this.with_browser(&id, |cdp, _| async move {
                 let cookies = stored_cookies(&cdp).await?;
                 let out = to_export_cookies(&cookies);
-                Ok(CookieExport { count: out.len(), json: serde_json::to_string_pretty(&out)? })
+                Ok(CookieExport { count: out.len(), json: serde_json::to_string_pretty(&out).map_err(|_| CoreError::Internal("Không tạo được tệp cookie".into()))? })
             })
             .await
         })

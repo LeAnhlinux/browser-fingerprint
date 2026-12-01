@@ -674,33 +674,31 @@ impl Launcher {
     }
 
     async fn cleanup_one(&self, dir: PathBuf) {
-        {
-            let run_file = dir.join(RUN_FILE);
-            let Ok(raw) = tokio::fs::read_to_string(&run_file).await else { return };
-            let pid = serde_json::from_str::<serde_json::Value>(&raw)
-                .ok()
-                .and_then(|v| v.get("pid").and_then(|p| p.as_f64()))
-                .filter(|p| *p > 0.0 && *p <= u32::MAX as f64)
-                .map_or(0, |p| p as u32);
-            if pid > 0 {
-                if let Some(cmd) = self.hooks.pid_command(pid).await {
-                    if command_uses_dir(&cmd, &dir) {
-                        self.hooks.kill_pid(pid);
-                        // Chờ nhân thật sự thoát rồi mới xoá khoá Singleton.
-                        for _ in 0..20 {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            match self.hooks.pid_command(pid).await {
-                                Some(c) if command_uses_dir(&c, &dir) => {}
-                                _ => break,
-                            }
+        let run_file = dir.join(RUN_FILE);
+        let Ok(raw) = tokio::fs::read_to_string(&run_file).await else { return };
+        let pid = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v.get("pid").and_then(|p| p.as_f64()))
+            .filter(|p| *p > 0.0 && *p <= u32::MAX as f64)
+            .map_or(0, |p| p as u32);
+        if pid > 0 {
+            if let Some(cmd) = self.hooks.pid_command(pid).await {
+                if command_uses_dir(&cmd, &dir) {
+                    self.hooks.kill_pid(pid);
+                    // Chờ nhân thật sự thoát rồi mới xoá khoá Singleton.
+                    for _ in 0..20 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        match self.hooks.pid_command(pid).await {
+                            Some(c) if command_uses_dir(&c, &dir) => {}
+                            _ => break,
                         }
                     }
                 }
             }
-            let _ = tokio::fs::remove_file(&run_file).await;
-            for f in LOCK_FILES {
-                let _ = tokio::fs::remove_file(dir.join(f)).await;
-            }
+        }
+        let _ = tokio::fs::remove_file(&run_file).await;
+        for f in LOCK_FILES {
+            let _ = tokio::fs::remove_file(dir.join(f)).await;
         }
     }
 }

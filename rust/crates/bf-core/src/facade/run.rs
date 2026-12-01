@@ -111,6 +111,13 @@ impl LaunchHooks for CoreLaunchHooks {
     }
 }
 
+struct ClearMeasuring(Arc<Core>, String);
+impl Drop for ClearMeasuring {
+    fn drop(&mut self) {
+        self.0.measuring.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
 impl Core {
     /// Đổi seed: GPU, số nhân, RAM, nhiễu canvas/âm thanh… đổi theo. Có hiệu lực từ lần khởi động sau.
     pub fn regenerate_fingerprint(&self, id: &str) -> CoreResult<Profile> {
@@ -136,9 +143,9 @@ impl Core {
                 let this = self.clone();
                 let key = id.to_string();
                 let f = async move {
-                    let r = this.do_measure(&key).await;
-                    this.measuring.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-                    r
+                    // Guard dọn mục kể cả khi lần đo bị panic.
+                    let _clear = ClearMeasuring(this.clone(), key.clone());
+                    this.do_measure(&key).await
                 }
                 .boxed()
                 .shared();

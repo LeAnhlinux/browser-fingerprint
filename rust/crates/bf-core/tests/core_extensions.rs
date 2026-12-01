@@ -263,3 +263,22 @@ async fn update_unknown_id_or_empty_source() {
     assert_eq!(err(env.core.update_extension_files("khong-co", &b).await), "Không tìm thấy extension");
     assert_eq!(err(env.core.update_extension_files("x", Path::new("")).await), "Tham số không hợp lệ");
 }
+
+#[tokio::test]
+async fn update_survives_caller_cancellation() {
+    let env = env().await;
+    let ext = env.core.add_extension(&file(&env, "a.zip", &zip_v("Ví", "1.0", &[]))).await.unwrap();
+    let src = file(&env, "b.zip", &zip_v("Ví", "2.0", &[("new.js", "mới")]));
+    let (core, id) = (env.core.clone(), ext.id.clone());
+    let h = tokio::spawn(async move { core.update_extension_files(&id, &src).await });
+    tokio::task::yield_now().await;
+    h.abort();
+    for _ in 0..100 {
+        if env.core.list_extensions().unwrap()[0].version == "2.0" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(env.core.list_extensions().unwrap()[0].version, "2.0");
+    assert!(ext_path(&env, &ext.id).join("new.js").exists());
+}
