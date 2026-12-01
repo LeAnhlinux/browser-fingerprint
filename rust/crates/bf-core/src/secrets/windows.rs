@@ -28,10 +28,7 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
 /// Chưa có thì tạo khi `create` là true, giữ nguyên các mục khác trong Local State.
 pub fn local_state_key(data_dir: &Path, create: bool) -> Result<[u8; 32]> {
     let path = data_dir.join("Local State");
-    let mut state: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(s) => serde_json::from_str(&s).map_err(|_| CoreError::Internal("Local State hỏng".into()))?,
-        Err(_) => serde_json::json!({}),
-    };
+    let state = super::read_local_state(&path)?;
     if let Some(enc) = state.pointer("/os_crypt/encrypted_key").and_then(|v| v.as_str()) {
         let raw = base64::engine::general_purpose::STANDARD.decode(enc).map_err(|_| CoreError::Internal("khoá hỏng".into()))?;
         let blob = raw.strip_prefix(b"DPAPI").ok_or_else(|| CoreError::Internal("khoá hỏng".into()))?;
@@ -44,9 +41,7 @@ pub fn local_state_key(data_dir: &Path, create: bool) -> Result<[u8; 32]> {
     let key: [u8; 32] = rand::random();
     let mut stored = b"DPAPI".to_vec();
     stored.extend(dpapi(&key, true)?);
-    let obj = state.as_object_mut().ok_or_else(|| CoreError::Internal("Local State hỏng".into()))?;
-    let os = obj.entry("os_crypt").or_insert_with(|| serde_json::json!({}));
-    os["encrypted_key"] = serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(stored));
-    std::fs::write(&path, serde_json::to_vec(&state)?).map_err(|e| CoreError::Internal(e.to_string()))?;
+    let merged = super::merge_encrypted_key(state, &stored)?;
+    super::write_atomic(&path, &serde_json::to_vec(&merged)?)?;
     Ok(key)
 }

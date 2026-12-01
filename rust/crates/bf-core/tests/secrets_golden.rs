@@ -22,6 +22,7 @@ fn decrypts_real_electron_macos_ciphertext_and_back() {
 #[test]
 fn decrypts_real_electron_windows_ciphertext() {
     let (Ok(file), Ok(ud)) = (std::env::var("GOLDEN_FILE"), std::env::var("GOLDEN_USER_DATA")) else {
+        assert!(std::env::var_os("CI").is_none(), "thiếu GOLDEN_FILE/GOLDEN_USER_DATA trên CI: bước sinh bản mã Electron chưa chạy");
         eprintln!("bỏ qua: không có GOLDEN_FILE");
         return;
     };
