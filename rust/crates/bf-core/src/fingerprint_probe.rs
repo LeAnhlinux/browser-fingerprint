@@ -56,6 +56,8 @@ pub async fn probe_fingerprint(exe: &Path, fingerprint_args: &[String], timeout:
             });
         }
     });
+    // Khai báo SAU `dir` để bị bỏ TRƯỚC: nhân dừng rồi mới xoá thư mục tạm, kể cả khi người gọi huỷ.
+    let mut guard = ProbeGuard { child: None, server: Some(server) };
     let mut args = vec![format!("--user-data-dir={}", dir.path().display())];
     args.extend(fingerprint_args.iter().cloned());
     args.extend(
@@ -66,22 +68,73 @@ pub async fn probe_fingerprint(exe: &Path, fingerprint_args: &[String], timeout:
         Err(e) => Err(format!("Không chạy được nhân: {e}")),
         Ok(child) => {
             let mut exit = child.exit.clone();
-            let r = tokio::select! {
+            guard.child = Some((child.terminate.clone(), child.kill.clone(), child.exit.clone()));
+            tokio::select! {
                 biased;
                 code = async { exit.wait_for(|v| v.is_some()).await.ok().and_then(|v| *v) } => {
                     let code = code.flatten().map_or("null".to_string(), |c| c.to_string());
                     Err(format!("Nhân thoát khi đo (mã {code})"))
                 }
                 r = measure(dir.path(), port, timeout) => r,
-            };
-            (child.terminate)();
-            r
+            }
         }
     };
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    server.abort();
+    guard.shutdown().await;
     drop(dir);
     result
+}
+
+type Action = std::sync::Arc<dyn Fn() + Send + Sync>;
+type ExitRx = tokio::sync::watch::Receiver<Option<Option<i32>>>;
+type ChildHandles = (Action, Action, ExitRx);
+
+/// Dọn nhân + máy chủ đo: `shutdown` là đường thường (SIGTERM, chờ tối đa 300 ms, rồi SIGKILL);
+/// `Drop` là đường khi người gọi bị huỷ giữa chừng (SIGTERM ngay, SIGKILL sau 300 ms nếu còn sống).
+struct ProbeGuard {
+    child: Option<ChildHandles>,
+    server: Option<tokio::task::JoinHandle<()>>,
+}
+
+const GRACE: Duration = Duration::from_millis(300);
+
+impl ProbeGuard {
+    async fn shutdown(&mut self) {
+        if let Some((terminate, kill, mut exit)) = self.child.take() {
+            terminate();
+            if tokio::time::timeout(GRACE, exit.wait_for(|v| v.is_some())).await.is_err() {
+                kill();
+                let _ = tokio::time::timeout(GRACE, exit.wait_for(|v| v.is_some())).await;
+            }
+        }
+        if let Some(s) = self.server.take() {
+            s.abort();
+        }
+    }
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        if let Some(s) = self.server.take() {
+            s.abort();
+        }
+        if let Some((terminate, kill, exit)) = self.child.take() {
+            terminate();
+            if exit.borrow().is_some() {
+                return;
+            }
+            match tokio::runtime::Handle::try_current() {
+                Ok(h) => {
+                    h.spawn(async move {
+                        let mut exit = exit;
+                        if tokio::time::timeout(GRACE, exit.wait_for(|v| v.is_some())).await.is_err() {
+                            kill();
+                        }
+                    });
+                }
+                Err(_) => kill(),
+            }
+        }
+    }
 }
 
 async fn measure(dir: &Path, port: u16, timeout: Duration) -> Result<ProbeResult, String> {
@@ -129,5 +182,51 @@ mod tests {
         assert!(e.starts_with("Không chạy được nhân"), "{e}");
         let after: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("bf-probe-")).collect();
         assert!(after.iter().all(|n| before.contains(n)), "thư mục tạm còn sót: {after:?}");
+    }
+
+    #[cfg(unix)]
+    async fn gone(exit: &mut tokio::sync::watch::Receiver<Option<Option<i32>>>, ms: u64) -> bool {
+        tokio::time::timeout(Duration::from_millis(ms), exit.wait_for(|v| v.is_some())).await.is_ok()
+    }
+
+    #[cfg(unix)]
+    fn guard_for(c: &crate::launcher::process::SpawnedChild) -> ProbeGuard {
+        let server = tokio::spawn(std::future::pending::<()>());
+        ProbeGuard { child: Some((c.terminate.clone(), c.kill.clone(), c.exit.clone())), server: Some(server) }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guard_drop_terminates_and_aborts_server() {
+        let c = spawn_engine(Path::new("/bin/sleep"), &["30".into()]).unwrap();
+        let mut exit = c.exit.clone();
+        let g = guard_for(&c);
+        let server_abort = g.server.as_ref().unwrap().abort_handle();
+        drop(g); // như khi future của người gọi bị huỷ
+        assert!(gone(&mut exit, 2000).await, "nhân phải bị SIGTERM");
+        tokio::task::yield_now().await;
+        assert!(server_abort.is_finished());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guard_drop_kills_engine_that_ignores_sigterm() {
+        let c = spawn_engine(Path::new("/bin/sh"), &["-c".into(), "trap '' TERM; while :; do sleep 1; done".into()]).unwrap();
+        let mut exit = c.exit.clone();
+        tokio::time::sleep(Duration::from_millis(200)).await; // để sh kịp cài trap
+        drop(guard_for(&c));
+        assert!(!gone(&mut exit, 100).await, "SIGTERM bị bỏ qua nên chưa thoát");
+        assert!(gone(&mut exit, 2000).await, "sau 300 ms phải bị SIGKILL");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guard_shutdown_escalates_to_kill() {
+        let c = spawn_engine(Path::new("/bin/sh"), &["-c".into(), "trap '' TERM; while :; do sleep 1; done".into()]).unwrap();
+        let exit = c.exit.clone();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut g = guard_for(&c);
+        g.shutdown().await;
+        assert!(exit.borrow().is_some());
     }
 }
