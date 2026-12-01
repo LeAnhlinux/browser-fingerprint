@@ -231,8 +231,8 @@ async fn extension_in_place_update_keeps_id_and_data() {
         "manifest_version": 3, "name": "Cap nhat", "version": "1.0", "permissions": ["storage"], "background": { "service_worker": "sw.js" }
     }))
     .unwrap();
-    let sw = "chrome.runtime.onInstalled.addListener(() => chrome.storage.local.set({ ok: 1 }));";
-    let v1 = write(&env.tmp.path().join("v1.crx"), &make_crx3(&zip_of(&[("manifest.json", &m1), ("sw.js", sw.as_bytes())]), &key, &[]));
+    let sw1 = r#"chrome.runtime.onInstalled.addListener((d) => { if (d.reason === "install") chrome.storage.local.set({ ok: 1 }); });"#;
+    let v1 = write(&env.tmp.path().join("v1.crx"), &make_crx3(&zip_of(&[("manifest.json", &m1), ("sw.js", sw1.as_bytes())]), &key, &[]));
     let ext = core.add_extension(&v1).await.unwrap();
     let p = core.create_profile(&json!({ "name": "cap-nhat" })).unwrap();
     core.set_profile_extensions(&p.id, &json!([ext.id])).unwrap();
@@ -253,7 +253,7 @@ async fn extension_in_place_update_keeps_id_and_data() {
         "manifest_version": 3, "name": "Cap nhat", "version": "2.0", "permissions": ["storage"], "background": { "service_worker": "sw.js" }
     }))
     .unwrap();
-    let v2 = write(&env.tmp.path().join("v2.zip"), &zip_of(&[("manifest.json", &m2), ("sw.js", sw.as_bytes())]));
+    let v2 = write(&env.tmp.path().join("v2.zip"), &zip_of(&[("manifest.json", &m2), ("sw.js", b"console.log(2)")]));
     let up = core.update_extension_files(&ext.id, &v2).await.unwrap();
     assert_eq!((up.before.version.as_str(), up.after.version.as_str()), ("1.0", "2.0"));
     assert_eq!(up.after.id, ext.id);
@@ -262,6 +262,25 @@ async fn extension_in_place_update_keeps_id_and_data() {
     let urls = extension_targets(&run.cdp_url, 1).await;
     assert!(urls.iter().any(|u| u.starts_with(&want)), "ID đổi sau khi cập nhật: {urls:?}");
     assert!(data.exists(), "dữ liệu extension mất sau khi cập nhật");
+    // Dữ liệu do v1 ghi phải còn: v2 không ghi gì vào storage, nên chỉ đọc lại được nếu cập nhật giữ dữ liệu.
+    let cdp = CdpSession::open(&run.cdp_url, Duration::from_secs(10)).await.unwrap();
+    let mut value = Value::Null;
+    'outer: for _ in 0..100 {
+        let r = cdp.call("Target.getTargets", json!({})).await.unwrap();
+        for t in r["targetInfos"].as_array().unwrap() {
+            if t["type"] == "service_worker" && t["url"].as_str().is_some_and(|u| u.starts_with(&want)) {
+                let ws = format!("ws://127.0.0.1:{}/devtools/page/{}", run.cdp_port, t["targetId"].as_str().unwrap());
+                let sw = CdpSession::open(&ws, Duration::from_secs(10)).await.unwrap();
+                let r = sw.call("Runtime.evaluate", json!({ "expression": "chrome.storage.local.get('ok').then(r => r.ok)", "awaitPromise": true, "returnByValue": true })).await.unwrap();
+                sw.close();
+                value = r["result"]["value"].clone();
+                break 'outer;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    cdp.close();
+    assert_eq!(value, json!(1), "chrome.storage.local của v1 mất sau khi cập nhật");
     core.stop(&p.id).await;
 }
 
