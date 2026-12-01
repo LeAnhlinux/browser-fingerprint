@@ -42,7 +42,8 @@ pub fn spawn_engine(exe: &Path, args: &[String]) -> std::io::Result<SpawnedChild
         if term_rx.borrow().is_some() {
             return;
         }
-        if cfg!(windows) {
+        // pid 0 (không đọc được pid) mà gửi `kill 0` thì tín hiệu rơi vào cả nhóm tiến trình của ta.
+        if cfg!(windows) || pid == 0 {
             let _ = term_kill.send(());
         } else {
             kill_pid(pid);
@@ -66,6 +67,10 @@ pub async fn pid_command(pid: u32) -> Option<String> {
 }
 
 pub fn kill_pid(pid: u32) {
+    // `kill 0` gửi tín hiệu cho cả nhóm tiến trình của chính ta.
+    if pid == 0 {
+        return;
+    }
     let _ = if cfg!(windows) {
         std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status()
     } else {
@@ -118,6 +123,13 @@ mod tests {
         fn drop(&mut self) {
             kill_pid(self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_pid_zero_is_a_noop_and_we_survive() {
+        kill_pid(0);
+        assert!(std::process::id() > 0);
     }
 
     #[test]
