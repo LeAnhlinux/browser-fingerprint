@@ -1,15 +1,28 @@
+pub mod bridge;
 pub mod parse;
 use crate::types::ProxyProtocol;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
 /// Proxy thật mà cầu nối và bộ kiểm tra đi qua (mật khẩu đã giải mã).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Upstream {
     pub protocol: ProxyProtocol,
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for Upstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Upstream")
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 fn enc(s: &str) -> String {
@@ -45,6 +58,6 @@ mod tests {
         assert_eq!(h.url(), "http://h:8080");
         let no_pw = Upstream { protocol: ProxyProtocol::Http, host: "h".into(), port: 1, username: Some("u".into()), password: None };
         assert_eq!(no_pw.url(), "http://u:@h:1");
+        assert!(format!("{s:?}").contains("password: Some(\"***\")") && !format!("{s:?}").contains("p:1"));
     }
 }
-pub mod bridge;

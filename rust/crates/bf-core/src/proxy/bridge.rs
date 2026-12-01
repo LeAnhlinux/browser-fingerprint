@@ -8,6 +8,14 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
 const MAX_HEAD: usize = 64 * 1024;
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy)]
+struct Timeouts {
+    head: Duration,
+    upstream: Duration,
+}
 
 enum TunnelError {
     Auth,
@@ -23,6 +31,13 @@ pub struct ProxyBridge {
 
 impl ProxyBridge {
     pub async fn open(up: Upstream) -> io::Result<ProxyBridge> {
+        Self::open_with_timeouts(up, HEAD_TIMEOUT, UPSTREAM_TIMEOUT).await
+    }
+
+    /// Như `open` nhưng chỉnh được thời hạn (dùng cho test).
+    #[doc(hidden)]
+    pub async fn open_with_timeouts(up: Upstream, head: Duration, upstream: Duration) -> io::Result<ProxyBridge> {
+        let to = Timeouts { head, upstream };
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
@@ -31,15 +46,17 @@ impl ProxyBridge {
             loop {
                 tokio::select! {
                     _ = &mut stopped => break,
+                    Some(_) = conns.join_next(), if !conns.is_empty() => {}
                     accepted = listener.accept() => {
                         if let Ok((client, _)) = accepted {
                             let up = up.clone();
-                            conns.spawn(async move { let _ = handle(client, up).await; });
+                            conns.spawn(async move { let _ = handle(client, up, to).await; });
                         }
                     }
                 }
             }
             conns.abort_all();
+            while conns.join_next().await.is_some() {}
         });
         Ok(ProxyBridge { port, stop, task })
     }
@@ -89,6 +106,14 @@ async fn reply(c: &mut TcpStream, status: &str) {
     let _ = c.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
 }
 
+fn authority(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn basic(up: &Upstream) -> Option<String> {
     up.username.as_ref().map(|u| {
         let raw = format!("{}:{}", u, up.password.as_deref().unwrap_or(""));
@@ -97,7 +122,15 @@ fn basic(up: &Upstream) -> Option<String> {
 }
 
 /// Mở đường hầm tới host:port qua upstream. Với SOCKS5, tên miền được gửi nguyên cho proxy (không tra DNS ở máy).
-async fn tunnel(up: &Upstream, host: &str, port: u16) -> Result<TcpStream, TunnelError> {
+/// Trả thêm các byte upstream HTTP đã gửi lố sau phần đầu 200.
+async fn tunnel(up: &Upstream, host: &str, port: u16, limit: Duration) -> Result<(TcpStream, Vec<u8>), TunnelError> {
+    match tokio::time::timeout(limit, tunnel_inner(up, host, port)).await {
+        Ok(r) => r,
+        Err(_) => Err(TunnelError::Other),
+    }
+}
+
+async fn tunnel_inner(up: &Upstream, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), TunnelError> {
     match up.protocol {
         ProxyProtocol::Socks5 => {
             let proxy = (up.host.as_str(), up.port);
@@ -106,24 +139,25 @@ async fn tunnel(up: &Upstream, host: &str, port: u16) -> Result<TcpStream, Tunne
                 (None, _) => tokio_socks::tcp::Socks5Stream::connect(proxy, (host, port)).await,
             };
             match r {
-                Ok(s) => Ok(s.into_inner()),
+                Ok(s) => Ok((s.into_inner(), Vec::new())),
                 Err(tokio_socks::Error::PasswordAuthFailure(_)) => Err(TunnelError::Auth),
                 Err(_) => Err(TunnelError::Other),
             }
         }
         ProxyProtocol::Http => {
             let mut s = TcpStream::connect((up.host.as_str(), up.port)).await.map_err(|_| TunnelError::Other)?;
-            let mut req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
+            let a = authority(host, port);
+            let mut req = format!("CONNECT {a} HTTP/1.1\r\nHost: {a}\r\n");
             if let Some(a) = basic(up) {
                 req.push_str(&format!("Proxy-Authorization: {a}\r\n"));
             }
             req.push_str("\r\n");
             s.write_all(req.as_bytes()).await.map_err(|_| TunnelError::Other)?;
-            let (head, _rest) = read_head(&mut s).await.map_err(|_| TunnelError::Other)?.ok_or(TunnelError::Other)?;
+            let (head, rest) = read_head(&mut s).await.map_err(|_| TunnelError::Other)?.ok_or(TunnelError::Other)?;
             let line = String::from_utf8_lossy(&head);
             let code = line.split(' ').nth(1).unwrap_or("");
             match code {
-                "200" => Ok(s),
+                "200" => Ok((s, rest)),
                 "407" => Err(TunnelError::Auth),
                 _ => Err(TunnelError::Other),
             }
@@ -147,8 +181,30 @@ fn forward_headers(req: &httparse::Request) -> String {
     out
 }
 
-async fn handle(mut client: TcpStream, up: Upstream) -> io::Result<()> {
-    let Some((head, rest)) = read_head(&mut client).await? else {
+/// Độ dài thân request: Some(n) nếu biết chính xác, None nếu phải chuyển tiếp tới khi client đóng.
+fn body_len(req: &httparse::Request) -> Option<usize> {
+    let mut len = None;
+    for h in req.headers.iter() {
+        let n = h.name.to_ascii_lowercase();
+        if n == "transfer-encoding" {
+            return None;
+        }
+        if n == "content-length" {
+            len = std::str::from_utf8(h.value).ok().and_then(|v| v.trim().parse::<usize>().ok());
+            len?;
+        }
+    }
+    match len {
+        Some(n) => Some(n),
+        None if matches!(req.method, Some("POST") | Some("PUT") | Some("PATCH")) => None,
+        None => Some(0),
+    }
+}
+
+async fn handle(mut client: TcpStream, up: Upstream, to: Timeouts) -> io::Result<()> {
+    let head_read = tokio::time::timeout(to.head, read_head(&mut client)).await;
+    let Ok(head_read) = head_read else { return Ok(()) };
+    let Some((head, rest)) = head_read? else {
         reply(&mut client, "400 Bad Request").await;
         return Ok(());
     };
@@ -166,9 +222,10 @@ async fn handle(mut client: TcpStream, up: Upstream) -> io::Result<()> {
             reply(&mut client, "400 Bad Request").await;
             return Ok(());
         };
-        match tunnel(&up, &host, port).await {
-            Ok(mut upstream) => {
+        match tunnel(&up, &host, port, to.upstream).await {
+            Ok((mut upstream, extra)) => {
                 client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
+                client.write_all(&extra).await?;
                 upstream.write_all(&rest).await?;
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
             }
@@ -189,9 +246,12 @@ async fn handle(mut client: TcpStream, up: Upstream) -> io::Result<()> {
     let host = url.host_str().unwrap_or("").trim_matches(|c| c == '[' || c == ']').to_string();
     let port = url.port_or_known_default().unwrap_or(80);
     let hdrs = forward_headers(&req);
+    let blen = body_len(&req);
+    let inspect = up.protocol == ProxyProtocol::Http;
     let (mut upstream, line) = match up.protocol {
         ProxyProtocol::Http => {
-            let Ok(s) = TcpStream::connect((up.host.as_str(), up.port)).await else {
+            let conn = tokio::time::timeout(to.upstream, TcpStream::connect((up.host.as_str(), up.port))).await;
+            let Ok(Ok(s)) = conn else {
                 reply(&mut client, "502 Bad Gateway").await;
                 return Ok(());
             };
@@ -201,8 +261,8 @@ async fn handle(mut client: TcpStream, up: Upstream) -> io::Result<()> {
             }
             (s, line)
         }
-        ProxyProtocol::Socks5 => match tunnel(&up, &host, port).await {
-            Ok(s) => {
+        ProxyProtocol::Socks5 => match tunnel(&up, &host, port, to.upstream).await {
+            Ok((s, _)) => {
                 let path = match url.query() {
                     Some(q) => format!("{}?{}", url.path(), q),
                     None => url.path().to_string(),
@@ -221,7 +281,71 @@ async fn handle(mut client: TcpStream, up: Upstream) -> io::Result<()> {
     };
     let out = format!("{line}{hdrs}Connection: close\r\n\r\n");
     upstream.write_all(out.as_bytes()).await?;
-    upstream.write_all(&rest).await?;
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-    Ok(())
+
+    let (mut cr, mut cw) = client.into_split();
+    let (mut ur, mut uw) = upstream.into_split();
+
+    // Chỉ chuyển tiếp đúng request này (đầu + thân); không bao giờ chuyển byte thừa của request kế tiếp.
+    let forward = async move {
+        match blen {
+            Some(n) => {
+                let have = rest.len().min(n);
+                uw.write_all(&rest[..have]).await?;
+                let mut left = (n - have) as u64;
+                let mut buf = [0u8; 8192];
+                while left > 0 {
+                    let want = buf.len().min(left as usize);
+                    let got = cr.read(&mut buf[..want]).await?;
+                    if got == 0 {
+                        break;
+                    }
+                    uw.write_all(&buf[..got]).await?;
+                    left -= got as u64;
+                }
+                // giữ nửa ghi của upstream mở tới khi phản hồi xong
+                std::future::pending::<()>().await;
+                Ok::<(), io::Error>(())
+            }
+            None => {
+                uw.write_all(&rest).await?;
+                let _ = tokio::io::copy(&mut cr, &mut uw).await;
+                std::future::pending::<()>().await;
+                Ok(())
+            }
+        }
+    };
+    tokio::pin!(forward);
+    let response = async {
+        if inspect {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            loop {
+                let Ok(n) = tokio::time::timeout(to.upstream, ur.read(&mut tmp)).await else {
+                    let _ = cw.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    return Ok::<(), io::Error>(());
+                };
+                let n = n?;
+                if n == 0 {
+                    return Ok(());
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > MAX_HEAD {
+                    break;
+                }
+            }
+            let code = String::from_utf8_lossy(&buf).split(' ').nth(1).unwrap_or("").to_string();
+            if code == "407" {
+                let _ = cw.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                return Ok(());
+            }
+            cw.write_all(&buf).await?;
+        }
+        let _ = tokio::io::copy(&mut ur, &mut cw).await;
+        Ok(())
+    };
+    tokio::pin!(response);
+    tokio::select! {
+        r = &mut response => r,
+        r = &mut forward => r,
+    }
 }

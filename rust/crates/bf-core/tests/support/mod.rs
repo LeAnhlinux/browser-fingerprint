@@ -51,6 +51,39 @@ pub async fn target_server(body: &'static str) -> (u16, Arc<AtomicUsize>) {
     (port, hits)
 }
 
+/// Như `target_server` nhưng ghi lại phần đầu của mỗi request.
+pub async fn recording_target(body: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let (l, port) = listen().await;
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let h = heads.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { return };
+            let h = h.clone();
+            tokio::spawn(async move {
+                if let Some((head, _)) = read_head(&mut s).await {
+                    h.lock().unwrap().push(head);
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (port, heads)
+}
+
+/// Nghe và nhận kết nối nhưng không bao giờ trả lời.
+pub async fn blackhole() -> u16 {
+    let (l, port) = listen().await;
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = l.accept().await {
+            held.push(s);
+        }
+    });
+    port
+}
+
 pub async fn http_proxy(user: &'static str, pass: &'static str) -> (u16, Arc<AtomicUsize>) {
     let (l, port) = listen().await;
     let seen = Arc::new(AtomicUsize::new(0));
@@ -87,7 +120,10 @@ pub async fn http_proxy(user: &'static str, pass: &'static str) -> (u16, Arc<Ato
                         let _ = c.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await;
                         return;
                     };
-                    let path = &target[target.find(url.path()).unwrap_or(0)..];
+                    let path = match url.query() {
+                        Some(q) => format!("{}?{}", url.path(), q),
+                        None => url.path().to_string(),
+                    };
                     let mut out = format!("{method} {path} HTTP/1.1\r\n");
                     for l in head.lines().skip(1).filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("proxy-")) {
                         out.push_str(l);
