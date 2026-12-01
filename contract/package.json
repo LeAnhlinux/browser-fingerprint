@@ -1,0 +1,9 @@
+{
+  "name": "@bf/contract",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": { "test": "vitest run" },
+  "dependencies": { "@bf/core": "workspace:*" },
+  "devDependencies": { "@types/node": "^26.6.6", "proxy-chain": "^3.0.3", "typescript": "^7.0.2", "vitest": "^5.1.1" }
+}

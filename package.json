@@ -8,6 +8,7 @@
     "test": "pnpm --filter @bf/core test && pnpm --filter @bf/api test",
     "dev": "pnpm run build && pnpm --filter @bf/app dev",
     "bf": "node packages/api/dist/cli-main.js",
+    "contract": "pnpm run build && pnpm --filter @bf/contract test",
     "dist:mac": "pnpm run build && pnpm --filter @bf/app dist:mac",
     "dist:win": "pnpm run build && pnpm --filter @bf/app dist:win"
   },
