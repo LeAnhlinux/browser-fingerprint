@@ -88,3 +88,22 @@ async fn dropping_handle_does_not_stop_keeper() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(methods_of(&got, "p1").len(), 4);
 }
+
+#[tokio::test]
+async fn dead_fires_when_server_closes_but_not_after_explicit_close() {
+    let (url, _got, push) = ws_support::serve(ok()).await;
+    let k = start_page_keeper(&url, PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(2)).await.unwrap();
+    let mut dead = k.dead();
+    assert!(!*dead.borrow());
+    push.send("__close__".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), dead.wait_for(|v| *v)).await.unwrap().unwrap();
+
+    let (url, _got, _push) = ws_support::serve(ok()).await;
+    let k = start_page_keeper(&url, PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(2)).await.unwrap();
+    let mut dead = k.dead();
+    k.close();
+    // Đóng chủ động: bên gửi bị bỏ mà không bật cờ.
+    let r = tokio::time::timeout(Duration::from_secs(2), dead.wait_for(|v| *v)).await.unwrap().is_err();
+    assert!(r);
+    assert!(!*dead.borrow());
+}

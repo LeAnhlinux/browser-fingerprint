@@ -2,7 +2,7 @@ use crate::fingerprint::ScreenSpec;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -14,9 +14,16 @@ pub struct PageSpec {
 #[derive(Debug)]
 pub struct PageKeeper {
     stop: mpsc::UnboundedSender<()>,
+    dead: watch::Receiver<bool>,
 }
 
 impl PageKeeper {
+    /// Chuyển `true` khi tác vụ giữ kết nối kết thúc vì lý do khác `close()` (mất kết nối, lỗi gửi).
+    /// `close()` chủ động không bật cờ này (bên gửi bị bỏ nên `wait_for` trả lỗi).
+    pub fn dead(&self) -> watch::Receiver<bool> {
+        self.dead.clone()
+    }
+
     pub fn close(&self) {
         let _ = self.stop.send(());
     }
@@ -99,10 +106,21 @@ pub async fn start_page_keeper(cdp_url: &str, spec: PageSpec, timeout: Duration)
         Ok(Ok(())) => {}
     }
     let (stop, mut stopped) = mpsc::unbounded_channel::<()>();
+    let (dead_tx, dead) = watch::channel(false);
     tokio::spawn(async move {
+        // Mọi lối thoát khác `close()` đều đánh dấu "chết" (kể cả panic, nhờ Drop).
+        struct Mark(Option<watch::Sender<bool>>);
+        impl Drop for Mark {
+            fn drop(&mut self) {
+                if let Some(t) = self.0.take() {
+                    t.send_replace(true);
+                }
+            }
+        }
+        let mut mark = Mark(Some(dead_tx));
         loop {
             tokio::select! {
-                Some(()) = stopped.recv() => { let _ = tx.close().await; return; }
+                Some(()) = stopped.recv() => { mark.0 = None; let _ = tx.close().await; return; }
                 m = rx.next() => {
                     let t = match m {
                         Some(Ok(Message::Text(t))) => t,
@@ -117,5 +135,5 @@ pub async fn start_page_keeper(cdp_url: &str, spec: PageSpec, timeout: Duration)
             }
         }
     });
-    Ok(PageKeeper { stop })
+    Ok(PageKeeper { stop, dead })
 }
