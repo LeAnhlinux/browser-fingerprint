@@ -12,6 +12,8 @@ thiserror.workspace = true
 uuid.workspace = true
 rand.workspace = true
 base64.workspace = true
+sys-locale = "0.3"
+iana-time-zone = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
