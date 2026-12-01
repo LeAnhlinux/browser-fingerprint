@@ -100,7 +100,7 @@ async fn run(up: &Upstream, lookup: &str, started: Instant) -> ProxyCheckResult 
     if let Some(st) = json.get("status").and_then(|v| v.as_str()) {
         if st != "success" {
             let detail = json.get("message").and_then(|v| v.as_str()).unwrap_or(st);
-            let clean: String = detail.chars().map(|c| if c.is_control() { ' ' } else { c }).take(120).collect();
+            let clean: String = detail.chars().map(|c| if c <= '\u{1f}' || c == '\u{7f}' { ' ' } else { c }).take(120).collect();
             return fail(&format!("Dịch vụ tra IP báo lỗi: {clean}"), started);
         }
     }
@@ -111,7 +111,7 @@ async fn run(up: &Upstream, lookup: &str, started: Instant) -> ProxyCheckResult 
     ProxyCheckResult {
         ok: true,
         ip: Some(ip.to_string()),
-        country: valid_country(json.get("countryCode").or_else(|| json.get("country"))),
+        country: valid_country(json.get("countryCode").filter(|v| !v.is_null()).or_else(|| json.get("country"))),
         timezone: json.get("timezone").and_then(|v| v.as_str()).and_then(canonical_timezone),
         error: None,
         ms: started.elapsed().as_millis() as u64,

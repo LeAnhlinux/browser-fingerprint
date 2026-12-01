@@ -39,11 +39,12 @@ impl Upstream {
             ProxyProtocol::Http => "http",
             ProxyProtocol::Socks5 => "socks5h",
         };
-        let auth = match &self.username {
+        let auth = match self.username.as_deref().filter(|u| !u.is_empty()) {
             Some(u) => format!("{}:{}@", enc(u), enc(self.password.as_deref().unwrap_or(""))),
             None => String::new(),
         };
-        format!("{scheme}://{auth}{}:{}", self.host, self.port)
+        let host = if self.host.contains(':') && !self.host.starts_with('[') { format!("[{}]", self.host) } else { self.host.clone() };
+        format!("{scheme}://{auth}{host}:{}", self.port)
     }
 }
 
@@ -59,6 +60,10 @@ mod tests {
         assert_eq!(h.url(), "http://h:8080");
         let no_pw = Upstream { protocol: ProxyProtocol::Http, host: "h".into(), port: 1, username: Some("u".into()), password: None };
         assert_eq!(no_pw.url(), "http://u:@h:1");
+        let v6 = Upstream { protocol: ProxyProtocol::Socks5, host: "::1".into(), port: 1080, username: None, password: None };
+        assert_eq!(v6.url(), "socks5h://[::1]:1080");
+        let empty_user = Upstream { protocol: ProxyProtocol::Http, host: "h".into(), port: 1, username: Some("".into()), password: Some("x".into()) };
+        assert_eq!(empty_user.url(), "http://h:1");
         assert!(format!("{s:?}").contains("password: Some(\"***\")") && !format!("{s:?}").contains("p:1"));
     }
 }
