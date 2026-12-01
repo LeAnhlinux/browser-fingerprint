@@ -31,13 +31,41 @@ fn build(id: &mut u64, method: &str, params: Value, session: Option<&str>) -> St
     m.to_string()
 }
 
+/// Lệnh cần gửi cho một sự kiện `Target.attachedToTarget` (rỗng nếu không phải sự kiện đó).
+fn handle_attached(next: &mut u64, spec: &PageSpec, v: &Value) -> Vec<String> {
+    if v.get("method").and_then(Value::as_str) != Some("Target.attachedToTarget") {
+        return Vec::new();
+    }
+    let sid = v["params"]["sessionId"].as_str().filter(|s| !s.is_empty());
+    let kind = v["params"]["targetInfo"]["type"].as_str().unwrap_or("");
+    let frame = kind == "page" || kind == "iframe";
+    let mut out = Vec::new();
+    if kind == "page" {
+        if let Some(s) = &spec.screen {
+            out.push(build(next, "Emulation.setDeviceMetricsOverride", json!({ "width": 0, "height": 0, "deviceScaleFactor": s.scale, "mobile": false, "screenWidth": s.width, "screenHeight": s.height }), sid));
+        }
+    }
+    if frame {
+        if let Some(src) = &spec.script {
+            // Nhân chỉ chạy script cho trang mới khi miền Page đã bật (đo trên nhân thật).
+            out.push(build(next, "Page.enable", json!({}), sid));
+            out.push(build(next, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src, "runImmediately": true }), sid));
+        }
+        out.push(build(next, "Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), sid));
+    }
+    out.push(build(next, "Runtime.runIfWaitingForDebugger", json!({}), sid));
+    out
+}
+
 /// Giữ một kết nối CDP suốt lúc hồ sơ chạy để mọi tab nhận màn hình giả và script giả lập.
 /// Nhân tự gắn phiên này vào từng tab và iframe mới, tạm dừng nó đến khi ta cài xong.
 /// Gửi liền các lệnh, không chờ trả lời từng lệnh (tab đang tạm dừng có thể chỉ trả lời sau khi chạy tiếp);
 /// nhân xử lý lệnh của một phiên theo thứ tự nên mọi thứ được cài trước khi tab chạy tiếp.
+/// Bỏ `PageKeeper` không dừng bộ giữ; chỉ `close()` mới dừng.
 pub async fn start_page_keeper(cdp_url: &str, spec: PageSpec, timeout: Duration) -> Result<PageKeeper, String> {
     let lost = || "Mất kết nối CDP khi gắn vào tab".to_string();
-    let ws = match tokio::time::timeout(timeout, tokio_tungstenite::connect_async(cdp_url)).await {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let ws = match tokio::time::timeout_at(deadline, tokio_tungstenite::connect_async(cdp_url)).await {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(_)) => return Err("Không kết nối được CDP để gắn vào tab".into()),
         Err(_) => return Err("Hết thời gian gắn vào tab".into()),
@@ -46,13 +74,20 @@ pub async fn start_page_keeper(cdp_url: &str, spec: PageSpec, timeout: Duration)
     let mut next = 0u64;
     let first = build(&mut next, "Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), None);
     tx.send(Message::Text(first)).await.map_err(|_| lost())?;
-    // Chờ trả lời lệnh đầu tiên (id 1) trong hạn.
-    let reply = tokio::time::timeout(timeout, async {
+    // Chờ trả lời lệnh đầu tiên (id 1) trong hạn; sự kiện gắn tab đến trước đó vẫn được xử lý ngay.
+    let reply = tokio::time::timeout_at(deadline, async {
         while let Some(m) = rx.next().await {
-            let Ok(Message::Text(t)) = m else { return Err(lost()) };
+            let t = match m {
+                Ok(Message::Text(t)) => t,
+                Ok(Message::Close(_)) | Err(_) => return Err(lost()),
+                Ok(_) => continue,
+            };
             let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
             if v.get("id").and_then(Value::as_u64) == Some(1) {
                 return if v.get("error").is_some() { Err("Nhân từ chối tự gắn vào tab".to_string()) } else { Ok(()) };
+            }
+            for c in handle_attached(&mut next, &spec, &v) {
+                tx.send(Message::Text(c)).await.map_err(|_| lost())?;
             }
         }
         Err(lost())
@@ -67,31 +102,16 @@ pub async fn start_page_keeper(cdp_url: &str, spec: PageSpec, timeout: Duration)
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = stopped.recv() => { let _ = tx.close().await; return; }
+                Some(()) = stopped.recv() => { let _ = tx.close().await; return; }
                 m = rx.next() => {
-                    let Some(Ok(Message::Text(t))) = m else { return };
+                    let t = match m {
+                        Some(Ok(Message::Text(t))) => t,
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                        Some(Ok(_)) => continue,
+                    };
                     let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
-                    if v.get("method").and_then(Value::as_str) != Some("Target.attachedToTarget") { continue; }
-                    let sid = v["params"]["sessionId"].as_str().unwrap_or("").to_string();
-                    let kind = v["params"]["targetInfo"]["type"].as_str().unwrap_or("").to_string();
-                    let frame = kind == "page" || kind == "iframe";
-                    let mut out = Vec::new();
-                    if kind == "page" {
-                        if let Some(s) = &spec.screen {
-                            out.push(build(&mut next, "Emulation.setDeviceMetricsOverride", json!({ "width": 0, "height": 0, "deviceScaleFactor": s.scale, "mobile": false, "screenWidth": s.width, "screenHeight": s.height }), Some(&sid)));
-                        }
-                    }
-                    if frame {
-                        if let Some(src) = &spec.script {
-                            // Nhân chỉ chạy script cho trang mới khi miền Page đã bật (đo trên nhân thật).
-                            out.push(build(&mut next, "Page.enable", json!({}), Some(&sid)));
-                            out.push(build(&mut next, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": src, "runImmediately": true }), Some(&sid)));
-                        }
-                        out.push(build(&mut next, "Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), Some(&sid)));
-                    }
-                    out.push(build(&mut next, "Runtime.runIfWaitingForDebugger", json!({}), Some(&sid)));
-                    for m in out {
-                        if tx.send(Message::Text(m)).await.is_err() { return; }
+                    for c in handle_attached(&mut next, &spec, &v) {
+                        if tx.send(Message::Text(c)).await.is_err() { return; }
                     }
                 }
             }

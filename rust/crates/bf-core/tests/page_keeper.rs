@@ -59,3 +59,32 @@ async fn refused_auto_attach_or_unreachable_fails() {
     assert_eq!(start_page_keeper(&url, PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(2)).await.unwrap_err(), "Nhân từ chối tự gắn vào tab");
     assert_eq!(start_page_keeper("ws://127.0.0.1:9/x", PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(1)).await.unwrap_err(), "Không kết nối được CDP để gắn vào tab");
 }
+
+#[tokio::test]
+async fn attach_before_first_reply_is_handled_in_order() {
+    let h: ws_support::Handler = Arc::new(|m: &Value| {
+        if m["id"] == 1 {
+            vec![
+                json!({"method": "Target.attachedToTarget", "params": {"sessionId": "e1", "targetInfo": {"type": "page"}}}),
+                json!({"id": 1, "result": {}}),
+            ]
+        } else {
+            vec![json!({"id": m["id"], "result": {}})]
+        }
+    });
+    let (url, got, _push) = ws_support::serve(h).await;
+    let k = start_page_keeper(&url, PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(2)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(methods_of(&got, "e1"), ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]);
+    k.close();
+}
+
+#[tokio::test]
+async fn dropping_handle_does_not_stop_keeper() {
+    let (url, got, push) = ws_support::serve(ok()).await;
+    let k = start_page_keeper(&url, PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(2)).await.unwrap();
+    drop(k);
+    attach(&push, "p1", "page");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(methods_of(&got, "p1").len(), 4);
+}
