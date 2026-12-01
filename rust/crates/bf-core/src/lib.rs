@@ -13,3 +13,4 @@ pub mod webrtc_spoof;
 pub mod page_keeper;
 pub mod launcher;
 pub mod fingerprint_probe;
+pub mod cookies;
