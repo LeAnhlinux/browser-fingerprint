@@ -2,6 +2,7 @@ use crate::error::CoreError;
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::path::Path;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -192,6 +193,115 @@ impl CapMonster {
     }
 }
 
+pub const CAPMONSTER_EXTENSION_URL: &str = "https://zenno.link/chrome-actual-build";
+const SETTINGS_FILE: &str = "defaultSettings.json";
+const MAX_ZIP_BYTES: u64 = 50_000_000;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const DOWNLOAD_FAILED: &str = "Không tải được gói extension CapMonster tự động. Hãy tải file zip theo hướng dẫn trên trang docs.capmonster.cloud rồi thêm ở trang Extension (nút \"Thêm file .crx/.zip…\").";
+
+fn read_settings(dir: &Path) -> Option<Map<String, Value>> {
+    let bytes = std::fs::read(dir.join(SETTINGS_FILE)).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    match serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok()? {
+        Value::Object(m) if m.get("clientKey").is_some_and(Value::is_string) => Some(m),
+        _ => None,
+    }
+}
+
+/// Nhận theo nội dung: tên có "CapMonster" và có file cài đặt mặc định với trường clientKey.
+pub fn is_capmonster_extension(dir: &Path, name: &str) -> bool {
+    name.to_lowercase().contains("capmonster") && read_settings(dir).is_some()
+}
+
+/// Ghi key vào defaultSettings.json (cách CapMonster hướng dẫn), ghi qua file tạm rồi đổi tên, quyền 600.
+pub fn apply_capmonster_key(dir: &Path, client_key: &str) -> std::io::Result<()> {
+    let Some(mut settings) = read_settings(dir) else { return Ok(()) };
+    if settings.get("clientKey").and_then(Value::as_str) == Some(client_key) {
+        return Ok(());
+    }
+    settings.insert("clientKey".into(), Value::String(client_key.into()));
+    let mut buf = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, serde_json::ser::PrettyFormatter::with_indent(b"    "));
+    serde::Serialize::serialize(&settings, &mut ser).map_err(std::io::Error::other)?;
+    let target = dir.join(SETTINGS_FILE);
+    let tmp = dir.join(format!(".{SETTINGS_FILE}.{}.tmp", hex::encode(rand::random::<[u8; 6]>())));
+    let write = || -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        std::io::Write::write_all(&mut opts.open(&tmp)?, &buf)?;
+        std::fs::rename(&tmp, &target)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Trang Google Drive → đường tải thẳng của Drive.
+pub fn drive_direct_url(final_url: &str) -> Option<String> {
+    let rest = final_url.strip_prefix("https://drive.google.com/file/d/")?;
+    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+    let after = &rest[id.len()..];
+    let ok = (10..=100).contains(&id.len()) && (after.is_empty() || after.starts_with('/'));
+    ok.then(|| format!("https://drive.usercontent.google.com/download?id={id}&export=download"))
+}
+
+fn is_zip(b: &[u8]) -> bool {
+    b.len() > 4 && b[..4] == [0x50, 0x4b, 0x03, 0x04]
+}
+
+async fn read_limited(res: reqwest::Response) -> Result<Vec<u8>, CoreError> {
+    let too_big = || CoreError::user("Gói extension quá lớn");
+    if res.content_length().is_some_and(|n| n > MAX_ZIP_BYTES) {
+        return Err(too_big());
+    }
+    let mut out = Vec::new();
+    let mut stream = res.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| CoreError::user(DOWNLOAD_FAILED))?;
+        if (out.len() + chunk.len()) as u64 > MAX_ZIP_BYTES {
+            return Err(too_big());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+pub async fn download_zip_from(dest: &Path, url: &str, drive: impl Fn(&str) -> Option<String>) -> Result<(), CoreError> {
+    let failed = || CoreError::user(DOWNLOAD_FAILED);
+    let client = reqwest::Client::builder().timeout(DOWNLOAD_TIMEOUT).build().map_err(|_| failed())?;
+    let get = |u: String| {
+        let client = client.clone();
+        async move {
+            let res = client.get(u).send().await.map_err(|_| failed())?;
+            if !res.status().is_success() {
+                return Err(failed());
+            }
+            Ok(res)
+        }
+    };
+    let res = get(url.to_string()).await?;
+    let final_url = res.url().to_string();
+    let mut buf = read_limited(res).await?;
+    if !is_zip(&buf) {
+        let direct = drive(&final_url).ok_or_else(failed)?;
+        buf = read_limited(get(direct).await?).await?;
+        if !is_zip(&buf) {
+            return Err(failed());
+        }
+    }
+    tokio::fs::write(dest, buf).await.map_err(|e| CoreError::Internal(e.to_string()))
+}
+
+/// Tải gói extension Chrome theo link chính thức.
+pub async fn download_capmonster_zip(dest: &Path) -> Result<(), CoreError> {
+    download_zip_from(dest, CAPMONSTER_EXTENSION_URL, drive_direct_url).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +420,72 @@ mod tests {
         for bad in [json!(5000), json!(300_000), json!(12.5), json!("60000")] {
             assert!(check_solve_timeout(Some(&bad)).unwrap_err().to_string().contains("10 đến 280 giây"));
         }
+    }
+
+    #[test]
+    fn recognised_by_name_and_default_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("defaultSettings.json"), "\u{feff}{\"clientKey\":\"\",\"x\":1}").unwrap();
+        assert!(is_capmonster_extension(tmp.path(), "CapMonster Cloud"));
+        assert!(!is_capmonster_extension(tmp.path(), "Khác"));
+        let other = tempfile::tempdir().unwrap();
+        assert!(!is_capmonster_extension(other.path(), "CapMonster"));
+    }
+
+    #[test]
+    fn key_written_keeping_other_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("defaultSettings.json"), r#"{"b":2,"clientKey":"","a":1}"#).unwrap();
+        apply_capmonster_key(tmp.path(), "KEY12345").unwrap();
+        let text = std::fs::read_to_string(tmp.path().join("defaultSettings.json")).unwrap();
+        assert_eq!(text, "{\n    \"b\": 2,\n    \"clientKey\": \"KEY12345\",\n    \"a\": 1\n}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(tmp.path().join("defaultSettings.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn drive_page_to_direct_url() {
+        assert_eq!(drive_direct_url("https://drive.google.com/file/d/AbCdEf_-1234/view?usp=sharing").as_deref(),
+            Some("https://drive.usercontent.google.com/download?id=AbCdEf_-1234&export=download"));
+        assert_eq!(drive_direct_url("https://drive.google.com/file/d/short/view"), None);
+        assert_eq!(drive_direct_url("https://evil.example/file/d/AbCdEf_-1234/"), None);
+    }
+
+    #[tokio::test]
+    async fn follows_drive_page_to_direct_download() {
+        let s = server().await;
+        let zip = b"PK\x03\x04rest-of-zip".to_vec();
+        Mock::given(path("/start")).respond_with(ResponseTemplate::new(302).insert_header("location", "/file/d/ABCDEFGHIJKL/view")).mount(&s).await;
+        Mock::given(path("/file/d/ABCDEFGHIJKL/view")).respond_with(ResponseTemplate::new(200).set_body_string("<html>drive</html>")).mount(&s).await;
+        Mock::given(path("/direct")).respond_with(ResponseTemplate::new(200).set_body_bytes(zip.clone())).mount(&s).await;
+        let base = s.uri();
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("c.zip");
+        download_zip_from(&dest, &format!("{base}/start"), |u| u.contains("/file/d/ABCDEFGHIJKL").then(|| format!("{base}/direct"))).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), zip);
+    }
+
+    #[tokio::test]
+    async fn not_zip_reports_manual_download() {
+        let s = server().await;
+        Mock::given(path("/start")).respond_with(ResponseTemplate::new(200).set_body_string("<html/>")).mount(&s).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let err = download_zip_from(&tmp.path().join("c.zip"), &format!("{}/start", s.uri()), |_| None).await.unwrap_err();
+        assert!(err.to_string().starts_with("Không tải được gói extension CapMonster tự động."));
+        assert!(!tmp.path().join("c.zip").exists());
+    }
+
+    #[tokio::test]
+    async fn declared_too_big_is_refused() {
+        let s = server().await;
+        Mock::given(path("/big")).respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 50_000_001])).mount(&s).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let err = download_zip_from(&tmp.path().join("c.zip"), &format!("{}/big", s.uri()), |_| None).await.unwrap_err();
+        assert_eq!(err.to_string(), "Gói extension quá lớn");
     }
 }
