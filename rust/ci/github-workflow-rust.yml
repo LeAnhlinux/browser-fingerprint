@@ -1,9 +1,9 @@
 name: rust
 on:
   push:
-  pull_request:
 jobs:
   test:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -21,6 +21,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
       - name: Golden safeStorage (Windows)
+        timeout-minutes: 10
         if: runner.os == 'Windows'
         shell: bash
         run: |
