@@ -23,3 +23,17 @@ Mọi target phải:
 - `pnpm contract` (build rồi chạy toàn bộ bộ test).
 - `BF_CONTRACT_ENGINES_DIR=... pnpm --filter @bf/contract test` để trỏ tới thư mục engine.
 - Các test tương thích Node/Rust cần `cargo` trong PATH.
+
+## Chạy trên bản Rust
+
+`pnpm contract:rust` build `bf-api` và `bf-cli` rồi chạy cùng bộ test với `rust/target/debug/bf-serve`, `bf` và `bf mcp`.
+
+## Biến môi trường
+
+- `BF_CONTRACT_TARGET`: lệnh khởi chạy `bf-serve` (xem trên).
+- `BF_CONTRACT_CLI`: lệnh chạy CLI `bf` cho `test/cli.test.ts`. Mặc định `node packages/api/dist/cli-main.js`.
+- `BF_CONTRACT_MCP`: lệnh chạy máy chủ MCP stdio cho `test/mcp.test.ts`. Mặc định `node packages/api/dist/mcp-main.js`.
+
+## Khác biệt đã chấp nhận
+
+Giá trị mặc định theo máy: bản Rust dùng `en-VN` / `Asia/Ho_Chi_Minh`, bản Node dùng `en-US` / `Asia/Saigon` (xem spec 4.1). Các test không so sánh những giá trị này giữa hai bản.

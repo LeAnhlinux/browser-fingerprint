@@ -7,6 +7,9 @@ import { createInterface } from 'node:readline';
 const REPO = resolve(__dirname, '..', '..');
 const DEFAULT_TARGET = `node ${join(REPO, 'packages', 'api', 'dist', 'serve-main.js')} --data-dir {dataDir} --port {port}`;
 
+const DEFAULT_CLI = `node ${join(REPO, 'packages', 'api', 'dist', 'cli-main.js')}`;
+const DEFAULT_MCP = `node ${join(REPO, 'packages', 'api', 'dist', 'mcp-main.js')}`;
+
 export interface CallInit {
   body?: unknown;
   raw?: string;
@@ -25,6 +28,16 @@ export interface Target {
 /** Tách lệnh theo khoảng trắng; đường dẫn có khoảng trắng thì bọc trong "..." */
 function splitCommand(cmd: string): string[] {
   return (cmd.match(/"[^"]*"|\S+/g) ?? []).map((s) => s.replace(/^"|"$/g, ''));
+}
+
+/** Lệnh chạy `bf` (BF_CONTRACT_CLI), đã tách thành [chương trình, ...đối số]. */
+export function cliCommand(): string[] {
+  return splitCommand(process.env.BF_CONTRACT_CLI ?? DEFAULT_CLI);
+}
+
+/** Lệnh chạy máy chủ MCP stdio (BF_CONTRACT_MCP), đã tách thành [chương trình, ...đối số]. */
+export function mcpCommand(): string[] {
+  return splitCommand(process.env.BF_CONTRACT_MCP ?? DEFAULT_MCP);
 }
 
 export async function startTarget(opts: { seed?: (dataDir: string) => void; env?: Record<string, string> } = {}): Promise<Target> {
