@@ -47,3 +47,4 @@ mod tests {
         assert_eq!(no_pw.url(), "http://u:@h:1");
     }
 }
+pub mod bridge;
