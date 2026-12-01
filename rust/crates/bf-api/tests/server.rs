@@ -501,3 +501,28 @@ async fn whole_float_is_sent_as_integer() {
     let r = http(s.port, "GET", "/v1/captcha/balance", Req::default()).await;
     assert_eq!(r.text, r#"{"balance":4}"#);
 }
+
+// Node: JSON.parse("8.0") là số nguyên 8.
+#[tokio::test]
+async fn whole_float_in_body_reaches_core_as_integer() {
+    let core = FakeCore::new();
+    let s = start(core.clone()).await;
+    let r = http(s.port, "POST", "/v1/profiles", Req { raw: Some(r#"{"name":"a","hardwareConcurrency":8.0}"#.into()), ..Default::default() }).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    assert_eq!(core.calls()[0][1]["hardwareConcurrency"].to_string(), "8");
+    s.close().await;
+}
+
+// Client gửi header dở dang bị ngắt sau thời hạn đọc header.
+#[tokio::test]
+async fn incomplete_headers_are_disconnected_after_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let opts = bf_api::server::ApiServerOptions { core: FakeCore::new(), token: token(), port: Some(0), on_error: None };
+    let s = bf_api::server::start_api_server_with_header_timeout(opts, std::time::Duration::from_millis(300)).await.unwrap();
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
+    c.write_all(b"GET /v1/info HTTP/1.1\r\nHost: 127.0.0.1\r\n").await.unwrap();
+    let mut buf = Vec::new();
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), c.read_to_end(&mut buf)).await;
+    assert!(r.is_ok(), "máy chủ phải ngắt kết nối");
+    s.close().await;
+}

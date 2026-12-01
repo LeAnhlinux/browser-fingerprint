@@ -1,16 +1,18 @@
 //! Lệnh `bf`: điều khiển app Browser Fingerprint đang mở qua API cục bộ. `bf mcp` chạy máy chủ MCP qua stdio.
 use bf_api::cli::{run_cli, write_private_file, CliIo};
 use bf_api::client::client_from_env;
+use std::io::Write;
 
 struct StdIo;
 
 #[async_trait::async_trait]
 impl CliIo for StdIo {
     fn out(&self, line: &str) {
-        println!("{line}");
+        // Ống đã đóng (`bf list | head`): bỏ qua lỗi ghi, không panic.
+        let _ = writeln!(std::io::stdout().lock(), "{line}");
     }
     fn err(&self, line: &str) {
-        eprintln!("{line}");
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
     async fn read_file(&self, path: &str) -> std::io::Result<String> {
         tokio::fs::read_to_string(path).await
@@ -32,7 +34,7 @@ async fn main() {
     let client = match client_from_env(&env) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Lỗi: {e}");
+            let _ = writeln!(std::io::stderr().lock(), "Lỗi: {e}");
             std::process::exit(2);
         }
     };

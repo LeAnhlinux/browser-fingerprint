@@ -1,7 +1,7 @@
 //! Dựng Core và API HTTP không cần app, cho bộ test hộp đen. Không bao giờ dùng với dữ liệu thật.
 use crate::core_impl::CoreApi;
 use crate::server::{start_api_server, ApiServer, ApiServerOptions};
-use crate::token::{default_data_dir, load_or_create_token, token_path};
+use crate::token::{default_data_dir, normalize_lexical, load_or_create_token, token_path};
 use base64::Engine;
 use bf_core::error::{CoreError, Result as CoreResult};
 use bf_core::facade::CoreOptions;
@@ -38,7 +38,7 @@ impl ServeHandle {
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let norm = |p: &Path| normalize_lexical(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
     norm(a) == norm(b)
 }
 
@@ -69,5 +69,27 @@ pub async fn serve(data_dir: &Path, port: u16, env: &dyn Fn(&str) -> Option<Stri
             core.shutdown().await;
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_dir_sees_through_dotdot() {
+        let real = default_data_dir();
+        let sneaky = real.join("x").join("..");
+        assert!(same_dir(&sneaky, &real));
+        assert!(same_dir(&real.join("."), &real));
+        assert!(!same_dir(&real.join("other"), &real));
+    }
+
+    #[tokio::test]
+    async fn serve_refuses_dotdot_path_to_real_dir() {
+        let sneaky = default_data_dir().join("x").join("..");
+        let env = |k: &str| (k == "BF_TEST_SECRETS").then(|| "1".to_string());
+        let r = serve(&sneaky, 0, &env).await;
+        assert!(r.err().is_some_and(|e| e.contains("thư mục dữ liệu thật")));
     }
 }

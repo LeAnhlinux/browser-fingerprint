@@ -367,7 +367,7 @@ async fn read_json(req: Request<Incoming>) -> Result<Option<Value>, Fail> {
     if content_type != "application/json" {
         return Err(http_err(415, "Content-Type phải là application/json"));
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|_| http_err(400, "JSON không hợp lệ"))
+    serde_json::from_slice(&bytes).map(|v| Some(crate::jsnum::normalize(v))).map_err(|_| http_err(400, "JSON không hợp lệ"))
 }
 
 struct Shared {
@@ -447,7 +447,16 @@ fn valid_percent(s: &str) -> bool {
     true
 }
 
+/// Thời hạn nhận đủ header của một request, như `headersTimeout` mặc định của Node (60 giây).
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub async fn start_api_server(opts: ApiServerOptions) -> Result<ApiServer, String> {
+    start_api_server_with_header_timeout(opts, HEADER_READ_TIMEOUT).await
+}
+
+/// Như `start_api_server` nhưng cho chỉnh thời hạn đọc header (dành cho test).
+#[doc(hidden)]
+pub async fn start_api_server_with_header_timeout(opts: ApiServerOptions, header_timeout: std::time::Duration) -> Result<ApiServer, String> {
     let wanted = opts.port.unwrap_or(DEFAULT_PORT);
     let listener = TcpListener::bind((HOST, wanted)).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -476,7 +485,10 @@ pub async fn start_api_server(opts: ApiServerOptions) -> Result<ApiServer, Strin
                             let s = s.clone();
                             async move { Ok::<_, std::convert::Infallible>(handle(s, req).await) }
                         });
-                        let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), svc).await;
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .timer(hyper_util::rt::TokioTimer::new())
+                            .header_read_timeout(header_timeout)
+                            .serve_connection(hyper_util::rt::TokioIo::new(stream), svc).await;
                     });
                 }
                 Some(_) = conns.join_next(), if !conns.is_empty() => {}
