@@ -1,7 +1,7 @@
 use crate::types::ProxyProtocol;
 use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsedProxy {
     pub line: usize,
@@ -10,6 +10,19 @@ pub struct ParsedProxy {
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for ParsedProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedProxy")
+            .field("line", &self.line)
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -157,6 +170,14 @@ mod tests {
 
     fn p(line: usize, protocol: ProxyProtocol, host: &str, port: u16, u: Option<&str>, pw: Option<&str>) -> ParsedProxy {
         ParsedProxy { line, protocol, host: host.into(), port, username: u.map(Into::into), password: pw.map(Into::into) }
+    }
+    #[test]
+    fn debug_masks_password() {
+        let r = parse_proxy_list("http://u:p@ss@h:80", Http);
+        let r2 = ParsedProxy { line: 1, protocol: Http, host: "h".into(), port: 80, username: Some("u".into()), password: Some("p@ss".into()) };
+        let d = format!("{:?} {:?}", r2, ProxyParseResult { proxies: vec![r2.clone()], errors: vec![] });
+        assert!(!d.contains("p@ss") && d.contains("Some(\"***\")"));
+        let _ = r;
     }
     fn parse(t: &str) -> ProxyParseResult {
         parse_proxy_list(t, Http)
