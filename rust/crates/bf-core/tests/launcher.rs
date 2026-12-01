@@ -869,3 +869,40 @@ async fn cleanup_stale_waits_for_process_exit_before_removing_locks() {
     assert_eq!(*env.fake.polls_after_kill.lock().unwrap(), Some(0), "đã hỏi lại đến khi nhân thoát");
     assert!(!dir.join("SingletonLock").exists());
 }
+
+#[tokio::test]
+async fn stale_keeper_death_does_not_stop_new_run() {
+    let (dead_tx, dead_rx) = tokio::sync::watch::channel(false);
+    let env = setup(Fake { keeper_dead: Mutex::new(Some(dead_rx)), ..Default::default() }, Duration::ZERO);
+    let p = profile(&env.store, NewProfile { name: "a".into(), screen_width: Some(1920), screen_height: Some(1080), ..Default::default() });
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    env.l.stop(&p.id).await;
+    assert_eq!(env.l.status(&p.id), None);
+    // Lần chạy mới dùng keeper mới (cờ chết riêng).
+    let (_dead_tx2, dead_rx2) = tokio::sync::watch::channel(false);
+    *env.fake.keeper_dead.lock().unwrap() = Some(dead_rx2);
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    dead_tx.send_replace(true);
+    tick(200).await;
+    assert!(env.l.status(&p.id).is_some(), "keeper cũ báo chết muộn không được dừng lần chạy mới");
+}
+
+#[tokio::test]
+async fn cleanup_stale_runs_dirs_in_parallel() {
+    let env = setup(Fake { polls_after_kill: Mutex::new(Some(12)), ..Default::default() }, Duration::ZERO);
+    let mut cmd = String::from("/engine/chrome");
+    for n in ["a", "b", "c"] {
+        let dir = env.dir.path().join(n);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(".bf-run.json"), r#"{"pid":777}"#).unwrap();
+        std::fs::write(dir.join("SingletonLock"), "").unwrap();
+        cmd.push_str(&format!(" --user-data-dir={}", dir.display()));
+    }
+    *env.fake.cmd.lock().unwrap() = Some(cmd);
+    let t = std::time::Instant::now();
+    env.l.cleanup_stale().await;
+    assert!(t.elapsed() < Duration::from_millis(900), "{:?}", t.elapsed());
+    for n in ["a", "b", "c"] {
+        assert!(!env.dir.path().join(n).join("SingletonLock").exists());
+    }
+}

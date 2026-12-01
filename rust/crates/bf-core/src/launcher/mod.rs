@@ -216,6 +216,9 @@ pub struct Launcher {
 
 type ExitRx = watch::Receiver<Option<Option<i32>>>;
 
+/// (cdp_url, terminate, kill, cleaned) lấy ra dưới khoá `state` để chạy chuỗi dừng.
+type StopParts = (String, Arc<dyn Fn() + Send + Sync>, Arc<dyn Fn() + Send + Sync>, watch::Receiver<bool>);
+
 async fn wait_exit(rx: &mut ExitRx) -> Option<i32> {
     let code = match rx.wait_for(|v| v.is_some()).await {
         Ok(r) => (*r).flatten(),
@@ -543,7 +546,7 @@ impl Launcher {
                 r = async { dead.wait_for(|v| *v).await.is_ok() } => {
                     // Err: bộ giữ đã đóng chủ động (bên gửi bị bỏ), không phải chết.
                     if r && this.is_same_run(&id, run_id) {
-                        this.stop(&id).await;
+                        this.stop_run(&id, run_id).await;
                     }
                 }
             }
@@ -602,6 +605,19 @@ impl Launcher {
             let st = self.st();
             st.runs.get(id).map(|e| (e.info.cdp_url.clone(), e.terminate.clone(), e.kill.clone(), e.cleaned.clone()))
         };
+        self.run_stop(found).await;
+    }
+
+    /// Chỉ dừng khi lần chạy hiện tại của `id` vẫn là `run_id`; kiểm và lấy hàm dừng trong cùng một lần giữ khoá.
+    async fn stop_run(&self, id: &str, run_id: u64) {
+        let found = {
+            let st = self.st();
+            st.runs.get(id).filter(|e| e.run_id == run_id).map(|e| (e.info.cdp_url.clone(), e.terminate.clone(), e.kill.clone(), e.cleaned.clone()))
+        };
+        self.run_stop(found).await;
+    }
+
+    async fn run_stop(&self, found: Option<StopParts>) {
         let Some((url, terminate, kill, cleaned)) = found else { return };
         // Cả chuỗi dừng chạy trong task riêng: người gọi bị huỷ cũng không làm mất hẹn giờ SIGKILL.
         let hooks = self.hooks.clone();
@@ -654,10 +670,13 @@ impl Launcher {
         while let Ok(Some(e)) = rd.next_entry().await {
             names.push(e.file_name());
         }
-        for name in names {
-            let dir = self.cfg.profiles_dir.join(name);
+        futures_util::future::join_all(names.into_iter().map(|name| self.cleanup_one(self.cfg.profiles_dir.join(name)))).await;
+    }
+
+    async fn cleanup_one(&self, dir: PathBuf) {
+        {
             let run_file = dir.join(RUN_FILE);
-            let Ok(raw) = tokio::fs::read_to_string(&run_file).await else { continue };
+            let Ok(raw) = tokio::fs::read_to_string(&run_file).await else { return };
             let pid = serde_json::from_str::<serde_json::Value>(&raw)
                 .ok()
                 .and_then(|v| v.get("pid").and_then(|p| p.as_f64()))

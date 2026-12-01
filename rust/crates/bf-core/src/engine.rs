@@ -124,7 +124,10 @@ impl EngineManager {
     async fn download_and_extract(&self, rel: &EngineRelease, tmp: &Path, dest: &Path, on_progress: &mut impl FnMut(u64, u64)) -> Result<PathBuf, EngineError> {
         let wrap = |e: String| EngineError(format!("Cài nhân thất bại: {e}"));
         let client = reqwest::Client::builder().no_proxy().connect_timeout(CONNECT_TIMEOUT).build().map_err(|e| wrap(e.to_string()))?;
-        let res = client.get(&rel.url).send().await.map_err(|e| wrap(e.to_string()))?;
+        let res = tokio::time::timeout(self.stall_timeout, client.get(&rel.url).send())
+            .await
+            .map_err(|_| wrap("kết nối bị treo, không nhận thêm dữ liệu".into()))?
+            .map_err(|e| wrap(e.to_string()))?;
         if !res.status().is_success() {
             return Err(EngineError(format!("Tải nhân thất bại (HTTP {})", res.status().as_u16())));
         }
@@ -276,6 +279,21 @@ mod tests {
         let e = m.install(|_, _| {}).await.unwrap_err();
         assert!(e.to_string().starts_with("Cài nhân thất bại: "), "{e}");
         assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(listing(d.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn install_header_wait_times_out() {
+        let s = MockServer::start().await;
+        Mock::given(any()).respond_with(ResponseTemplate::new(200).set_body_bytes(PAYLOAD).set_delay(Duration::from_millis(800))).mount(&s).await;
+        let d = tempfile::tempdir().unwrap();
+        let m = EngineManager::new(d.path().into(), Some(rel(format!("{}/e.dmg", s.uri()), sha())), Arc::new(FakeExtract))
+            .with_stall_timeout(Duration::from_millis(200));
+        let t = std::time::Instant::now();
+        let e = m.install(|_, _| {}).await.unwrap_err();
+        assert!(t.elapsed() < Duration::from_millis(600), "{:?}", t.elapsed());
+        let msg = e.to_string();
+        assert!(msg.contains("Cài nhân thất bại:") && msg.contains("kết nối bị treo"), "{msg}");
         assert!(listing(d.path()).is_empty());
     }
 

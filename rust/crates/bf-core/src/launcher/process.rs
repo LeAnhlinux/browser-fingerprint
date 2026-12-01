@@ -7,6 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as _;
+
+/// CREATE_NO_WINDOW: không bật cửa sổ console cho lệnh phụ.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const CDP_FILE: &str = "DevToolsActivePort";
 
@@ -54,11 +60,11 @@ pub fn spawn_engine(exe: &Path, args: &[String]) -> std::io::Result<SpawnedChild
 
 pub async fn pid_command(pid: u32) -> Option<String> {
     let out = if cfg!(windows) {
-        Command::new("powershell")
-            .args(["-NoProfile", "-Command", &format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine")])
-            .output()
-            .await
-            .ok()?
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-Command", &format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine")]);
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.output().await.ok()?
     } else {
         Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output().await.ok()?
     };
@@ -72,7 +78,11 @@ pub fn kill_pid(pid: u32) {
         return;
     }
     let _ = if cfg!(windows) {
-        std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status()
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.status()
     } else {
         std::process::Command::new("kill").arg(pid.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).status()
     };
