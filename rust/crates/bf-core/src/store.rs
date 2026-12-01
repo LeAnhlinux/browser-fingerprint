@@ -248,7 +248,11 @@ impl StoreGuard<'_> {
         self.conn.execute_batch("BEGIN")?;
         match f(self) {
             Ok(v) => {
-                self.conn.execute_batch("COMMIT")?;
+                if let Err(e) = self.conn.execute_batch("COMMIT") {
+                    // COMMIT lỗi (vd. ràng buộc hoãn): huỷ giao dịch còn mở, giữ lỗi COMMIT.
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(e.into());
+                }
                 Ok(v)
             }
             Err(e) => {
@@ -791,5 +795,51 @@ mod tests {
         let p = g.create_profile(np("a")).unwrap();
         g.conn.execute("UPDATE profile SET fp_key = 'k', fp_snapshot = '{hỏng' WHERE id = ?", [&p.id]).unwrap();
         assert!(g.get_fingerprint_snapshots().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrades_phase2_db_to_extensions_without_losing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute_batch(MIGRATIONS[1]).unwrap();
+            c.execute_batch("INSERT INTO profile (id, name, seed, platform, brand, lang, accept_lang, timezone, created_at)
+                VALUES ('p1', 'cũ', 42, 'macos', 'Chrome', 'en-US', 'en-US,en', 'UTC', 1);
+              INSERT INTO proxy (id, protocol, host, port) VALUES ('x1', 'http', 'h', 8080);
+              PRAGMA user_version = 2;").unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        {
+            let g = s.lock();
+            let p = g.get_profile("p1").unwrap().unwrap();
+            assert_eq!((p.name.as_str(), p.seed), ("cũ", 42));
+            let x = g.get_proxy("x1").unwrap().unwrap();
+            assert_eq!((x.host.as_str(), x.port, x.last_status), ("h", 8080, None));
+            assert!(g.list_extensions().unwrap().is_empty());
+            g.create_extension(NewExtension { id: "e1".into(), name: "A".into(), version: "1".into(), path: "/x".into() }).unwrap();
+            g.set_profile_extensions("p1", &["e1".into()]).unwrap();
+            let ids: Vec<_> = g.extensions_for_profile("p1").unwrap().into_iter().map(|e| e.id).collect();
+            assert_eq!(ids, ["e1"]);
+        }
+        drop(s);
+        let v: i64 = rusqlite::Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 5);
+    }
+
+    #[test]
+    fn failed_commit_is_rolled_back_and_reports_commit_error() {
+        let s = mem();
+        let g = s.lock();
+        g.conn.execute_batch("PRAGMA foreign_keys = ON;
+            CREATE TABLE a (id INTEGER PRIMARY KEY);
+            CREATE TABLE b (a_id INTEGER REFERENCES a(id) DEFERRABLE INITIALLY DEFERRED);").unwrap();
+        let r: Result<()> = g.transaction(|t| { t.conn.execute("INSERT INTO b VALUES (99)", [])?; Ok(()) });
+        assert!(r.is_err());
+        assert!(g.conn.is_autocommit(), "giao dịch phải đã được rollback");
+        let n: i64 = g.conn.query_row("SELECT COUNT(*) FROM b", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        assert!(g.transaction(|t| t.create_group("y")).is_ok());
     }
 }
