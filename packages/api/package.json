@@ -10,7 +10,8 @@
   "types": "dist/index.d.ts",
   "bin": {
     "bf": "dist/cli-main.js",
-    "bf-mcp": "dist/mcp-main.js"
+    "bf-mcp": "dist/mcp-main.js",
+    "bf-serve": "dist/serve-main.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
