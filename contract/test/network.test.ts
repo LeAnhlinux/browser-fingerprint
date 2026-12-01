@@ -56,6 +56,7 @@ describe('CapMonster', () => {
     const r = await t.call('POST', '/v1/captcha/solve', { body: { task: { type: 'RecaptchaV2TaskProxyless', websiteURL: 'https://example.com', websiteKey: 'k' }, timeoutMs: 20_000 } });
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ taskId: 77, solution: { gRecaptchaResponse: 'tok' } });
+    // Ghim hành vi của Node: chỉ giữ cost khi CapMonster trả về số; bản giả trả chuỗi nên là null. Bản Rust phải giống.
     expect(r.body.cost).toBeNull();
   });
 
