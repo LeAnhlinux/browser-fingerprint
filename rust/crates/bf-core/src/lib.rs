@@ -14,3 +14,4 @@ pub mod page_keeper;
 pub mod launcher;
 pub mod fingerprint_probe;
 pub mod cookies;
+pub mod extensions;
