@@ -7,3 +7,4 @@ out/
 release/
 docs/superpowers/
 .superpowers/
+rust/target/
