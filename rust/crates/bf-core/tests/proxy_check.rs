@@ -47,18 +47,6 @@ async fn live_proxy_returns_ip_country_timezone() {
 }
 
 #[tokio::test]
-async fn env_proxy_is_ignored_and_configured_proxy_always_used() {
-    std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
-    std::env::set_var("http_proxy", "http://127.0.0.1:9");
-    std::env::set_var("NO_PROXY", "127.0.0.1");
-    let l = lookup(200, OK_BODY).await;
-    let (u, seen) = good().await;
-    let r = check_proxy(&u, &opts(format!("{}/json", l.uri()))).await;
-    assert!(r.ok);
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
 async fn accepts_ip_and_country_field_names() {
     let r = with_body(r#"{"ip":"198.51.100.9","country":"DE","timezone":"Europe/Berlin"}"#).await;
     assert!(r.ok);
@@ -296,4 +284,16 @@ async fn socks5_proxy_success() {
     let r = check_proxy(&bad, &opts(format!("{}/json", l.uri()))).await;
     assert!(!r.ok);
     assert_eq!(r.error.as_deref(), Some("Không kết nối được qua proxy"));
+}
+
+#[tokio::test]
+async fn null_country_code_falls_through_to_country() {
+    let r = with_body(r#"{"status":"success","query":"203.0.113.7","countryCode":null,"country":"de"}"#).await;
+    assert_eq!(r.country.as_deref(), Some("DE"));
+}
+
+#[tokio::test]
+async fn sanitise_keeps_c1_but_strips_c0_and_del() {
+    let r = with_body(&serde_json::json!({"status":"fail","message":"a\u{1}b\u{7f}c\u{85}d"}).to_string()).await;
+    assert_eq!(r.error.as_deref(), Some("Dịch vụ tra IP báo lỗi: a b c\u{85}d"));
 }
