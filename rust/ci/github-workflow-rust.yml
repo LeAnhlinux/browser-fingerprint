@@ -15,30 +15,17 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: rust }
-      - name: Golden safeStorage (Windows)
-        timeout-minutes: 10
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/golden-ud"
-          GOLDEN_OUT="$RUNNER_TEMP/golden.json" GOLDEN_USER_DATA="$RUNNER_TEMP/golden-ud" packages/app/node_modules/.bin/electron rust/tools/golden-secrets/main.js
-          echo "GOLDEN_FILE=$RUNNER_TEMP/golden.json" >> "$GITHUB_ENV"
-          echo "GOLDEN_USER_DATA=$RUNNER_TEMP/golden-ud" >> "$GITHUB_ENV"
       # build.rs của bf-app (tauri-build) cần packages/ui/dist và sidecar bf-<triple>: dựng trước khi test/clippy
       - run: pnpm --filter @bf/ui build
       - run: bash rust/tools/prepare-sidecar.sh
         shell: bash
       - run: cargo test --manifest-path rust/Cargo.toml
       - run: cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-      - run: pnpm --filter @bf/core test
-      - run: pnpm --filter @bf/api test
-      - run: pnpm --filter @bf/contract test
       - run: cargo build --manifest-path rust/Cargo.toml -p bf-app
       # Chỉ macOS: script dùng cú pháp biến môi trường POSIX và đường dẫn không có .exe
       - if: runner.os == 'macOS'
-        run: pnpm contract:rust
+        run: pnpm contract

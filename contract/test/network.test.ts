@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-import { ProfileStore } from '@bf/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFakeCapMonster, startLookupServer, startUpstreamProxy } from '../src/fakes';
 import { type Target, startTarget } from '../src/harness';
@@ -17,11 +15,7 @@ beforeAll(async () => {
   cm = await startFakeCapMonster();
   t = await startTarget({
     seed: (d) => {
-      fx = seedFixture(d);
-      const s = new ProfileStore(join(d, 'db.sqlite'));
-      s.updateProxy(fx.proxyHttpId, { port: upstream.port });
-      s.setSetting('capmonster.key', `t1:${Buffer.from('KEYHOPLE123').toString('base64')}`);
-      s.close();
+      fx = seedFixture(d, { proxyHttpPort: upstream.port, settings: { 'capmonster.key': `t1:${Buffer.from('KEYHOPLE123').toString('base64')}` } });
     },
     env: { BF_IP_LOOKUP_URL: lookup.url, BF_CAPMONSTER_BASE_URL: cm.url },
   });

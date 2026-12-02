@@ -113,14 +113,46 @@ fn has_whole_float(v: &Value) -> bool {
     }
 }
 
+const EXPECTED_METHODS: [&str; 34] = [
+    "info",
+    "listProfiles",
+    "createProfile",
+    "updateProfile",
+    "deleteProfile",
+    "measureFingerprint",
+    "regenerateFingerprint",
+    "capmonsterStatus",
+    "setCapMonsterKey",
+    "capmonsterBalance",
+    "installCapMonsterExtension",
+    "listGroups",
+    "createGroup",
+    "renameGroup",
+    "deleteGroup",
+    "listProxies",
+    "createProxy",
+    "updateProxy",
+    "deleteProxy",
+    "importProxies",
+    "checkProxy",
+    "checkProxies",
+    "createProfilesBulk",
+    "updateProfilesBulk",
+    "assignUnusedProxies",
+    "applyProxyLocale",
+    "importCookies",
+    "listExtensions",
+    "deleteExtension",
+    "setProfileExtensions",
+    "setGroupExtensions",
+    "listGroupExtensions",
+    "launch",
+    "stop",
+];
+
 #[test]
-fn methods_are_the_34_in_electron_order() {
-    let src = include_str!("../../../../packages/app/src/main/index.ts");
-    let start = src.find("const METHODS = new Set([").unwrap();
-    let body = &src[start..src[start..].find("])").unwrap() + start];
-    let names: Vec<&str> = body.lines().filter_map(|l| l.trim().strip_prefix('\'')).filter_map(|l| l.split('\'').next()).collect();
-    assert_eq!(names.len(), 34);
-    assert_eq!(METHODS.to_vec(), names);
+fn methods_are_the_34_in_expected_order() {
+    assert_eq!(METHODS.to_vec(), EXPECTED_METHODS.to_vec());
 }
 
 #[tokio::test]

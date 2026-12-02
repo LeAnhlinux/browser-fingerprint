@@ -1,4 +1,4 @@
-// Chạy: BF_TEST_ENGINES_DIR=$PWD/../packages/core/.engines cargo test -p bf-core --test core_real -- --ignored --test-threads=1
+// Chạy: BF_TEST_ENGINES_DIR=$PWD/../.engines cargo test -p bf-core --test core_real -- --ignored --test-threads=1
 // Dịch từ packages/core/test/engine/cookies-extensions.test.ts, cộng cập nhật extension tại chỗ và khoá CapMonster.
 mod ext_support;
 use bf_core::cdp::CdpSession;

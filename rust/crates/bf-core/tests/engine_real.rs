@@ -1,4 +1,4 @@
-// Chạy: BF_TEST_ENGINES_DIR=$PWD/../packages/core/.engines cargo test -p bf-core --test engine_real -- --ignored --test-threads=1
+// Chạy: BF_TEST_ENGINES_DIR=$PWD/../.engines cargo test -p bf-core --test engine_real -- --ignored --test-threads=1
 #[path = "support/mod.rs"]
 mod support;
 use async_trait::async_trait;

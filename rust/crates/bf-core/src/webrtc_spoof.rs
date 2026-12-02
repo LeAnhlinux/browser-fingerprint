@@ -2,7 +2,7 @@ use crate::error::CoreError;
 use std::net::IpAddr;
 
 /// Script chạy trong mọi trang và iframe trước script của trang, khi hồ sơ dùng proxy.
-/// Y hệt SOURCE của packages/core/src/webrtc-spoof.ts (xem test so từng byte).
+/// Dịch từ packages/core/src/webrtc-spoof.ts; từ 2.0 bản này là nguồn chuẩn.
 pub(crate) const SOURCE: &str = r###"(() => {
   'use strict';
   const IP = __BF_IP__;
@@ -248,24 +248,6 @@ pub fn webrtc_spoof_script(ip: &str) -> Result<String, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Lấy chuỗi giữa `String.raw\`` và `\`;` trong bản Node để so từng byte.
-    fn node_source() -> Option<String> {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/core/src/webrtc-spoof.ts");
-        let ts = std::fs::read_to_string(p).ok()?;
-        let start = ts.find("String.raw`")? + "String.raw`".len();
-        let end = start + ts[start..].find("`;")?;
-        Some(ts[start..end].to_string())
-    }
-
-    #[test]
-    fn source_is_byte_identical_to_node() {
-        let Some(node) = node_source() else {
-            eprintln!("bỏ qua: không có packages/core/src/webrtc-spoof.ts");
-            return;
-        };
-        assert_eq!(SOURCE, node);
-    }
 
     #[test]
     fn injects_valid_ip_as_json_and_rejects_garbage() {

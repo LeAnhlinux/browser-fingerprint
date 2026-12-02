@@ -1,11 +1,11 @@
 # Bộ test hộp đen `contract/`
 
-Chạy cùng một bộ test HTTP lên bất kỳ "target" nào (hiện là Node `bf-serve`, sau này là bản Rust).
+Chạy cùng một bộ test HTTP lên bất kỳ "target" nào (mặc định là bản Rust `bf-serve`).
 
 ## Giao thức target
 
 Target được khởi chạy qua biến `BF_CONTRACT_TARGET`, là một câu lệnh có hai chỗ giữ chỗ `{dataDir}` và `{port}`.
-Mặc định: `node packages/api/dist/serve-main.js --data-dir {dataDir} --port {port}`.
+Mặc định: `rust/target/debug/bf-serve --data-dir {dataDir} --port {port}`.
 
 Mọi target phải:
 
@@ -20,20 +20,12 @@ Mọi target phải:
 
 ## Cách chạy
 
-- `pnpm contract` (build rồi chạy toàn bộ bộ test).
+- `pnpm contract` (build `bf-api`, `bf-cli` và example `seed_db` rồi chạy toàn bộ bộ test).
 - `BF_CONTRACT_ENGINES_DIR=... pnpm --filter @bf/contract test` để trỏ tới thư mục engine.
-- Các test tương thích Node/Rust cần `cargo` trong PATH.
-
-## Chạy trên bản Rust
-
-`pnpm contract:rust` build `bf-api` và `bf-cli` rồi chạy cùng bộ test với `rust/target/debug/bf-serve`, `bf` và `bf mcp`.
+- Cần `cargo` trong PATH: dữ liệu mẫu do `cargo run -p bf-core --example seed_db` ghi.
 
 ## Biến môi trường
 
 - `BF_CONTRACT_TARGET`: lệnh khởi chạy `bf-serve` (xem trên).
-- `BF_CONTRACT_CLI`: lệnh chạy CLI `bf` cho `test/cli.test.ts`. Mặc định `node packages/api/dist/cli-main.js`.
-- `BF_CONTRACT_MCP`: lệnh chạy máy chủ MCP stdio cho `test/mcp.test.ts`. Mặc định `node packages/api/dist/mcp-main.js`.
-
-## Khác biệt đã chấp nhận
-
-Giá trị mặc định theo máy: bản Rust dùng `en-VN` / `Asia/Ho_Chi_Minh`, bản Node dùng `en-US` / `Asia/Saigon` (xem spec 4.1). Các test không so sánh những giá trị này giữa hai bản.
+- `BF_CONTRACT_CLI`: lệnh chạy CLI `bf` cho `test/cli.test.ts`. Mặc định `rust/target/debug/bf`.
+- `BF_CONTRACT_MCP`: lệnh chạy máy chủ MCP stdio cho `test/mcp.test.ts`. Mặc định `rust/target/debug/bf mcp`.

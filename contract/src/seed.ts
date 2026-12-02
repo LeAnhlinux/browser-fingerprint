@@ -1,6 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { ProfileStore } from '@bf/core';
+import { execFileSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
 
 export interface Fixture {
   groupId: string;
@@ -10,25 +9,28 @@ export interface Fixture {
   extensionId: string;
 }
 
-const t1 = (s: string): string => `t1:${Buffer.from(s, 'utf8').toString('base64')}`;
+export interface SeedOptions {
+  /** Cổng của proxy http mẫu (mặc định 1). */
+  proxyHttpPort?: number;
+  /** Ghi thêm vào bảng setting. */
+  settings?: Record<string, string>;
+}
 
-/** Dữ liệu mẫu ghi thẳng vào db.sqlite bằng store của bản Node, trước khi bản cần test khởi động. */
-export function seedFixture(dataDir: string): Fixture {
-  const store = new ProfileStore(join(dataDir, 'db.sqlite'));
-  try {
-    const g = store.createGroup('Nhóm A');
-    const http = store.createProxy({ protocol: 'http', host: '127.0.0.1', port: 1, username: 'u', passwordEncrypted: t1('p@ss:1') });
-    const socks = store.createProxy({ protocol: 'socks5', host: 'proxy.example', port: 1080, username: null, passwordEncrypted: null });
-    const extDir = join(dataDir, 'extensions', 'ext-mau');
-    mkdirSync(extDir, { recursive: true });
-    writeFileSync(join(extDir, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Mẫu', version: '1.0' }));
-    const ext = store.createExtension({ id: 'ext-mau', name: 'Mẫu', version: '1.0', path: extDir });
-    const a = store.createProfile({ name: 'Alpha', groupId: g.id, proxyId: http.id, timezone: 'Asia/Tokyo', lang: 'ja-JP', acceptLang: 'ja-JP,ja' });
-    const b = store.createProfile({ name: 'Beta', screenWidth: 1366, screenHeight: 768, screenScale: 1 });
-    store.setGroupExtensions(g.id, [ext.id]);
-    store.setProfileExtensions(b.id, [ext.id]);
-    return { groupId: g.id, proxyHttpId: http.id, proxySocksId: socks.id, profileIds: [a.id, b.id], extensionId: ext.id };
-  } finally {
-    store.close();
-  }
+const RUST = resolve(__dirname, '..', '..', 'rust');
+const SEED_BIN = join(RUST, 'target', 'debug', 'examples', process.platform === 'win32' ? 'seed_db.exe' : 'seed_db');
+let built = false;
+
+function ensureBuilt(): void {
+  if (built) return;
+  execFileSync('cargo', ['build', '--manifest-path', join(RUST, 'Cargo.toml'), '-p', 'bf-core', '--example', 'seed_db'], { stdio: ['ignore', 'ignore', 'inherit'] });
+  built = true;
+}
+
+/** Dữ liệu mẫu ghi thẳng vào db.sqlite bằng example `seed_db` của bf-core, trước khi bản cần test khởi động. */
+export function seedFixture(dataDir: string, opts: SeedOptions = {}): Fixture {
+  ensureBuilt();
+  const args = [dataDir];
+  if (opts.proxyHttpPort !== undefined) args.push('--proxy-http-port', String(opts.proxyHttpPort));
+  for (const [k, v] of Object.entries(opts.settings ?? {})) args.push('--setting', `${k}=${v}`);
+  return JSON.parse(execFileSync(SEED_BIN, args, { encoding: 'utf8' })) as Fixture;
 }

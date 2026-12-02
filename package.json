@@ -5,20 +5,12 @@
   "packageManager": "pnpm@10.33.0",
   "scripts": {
     "tauri": "tauri",
-    "build": "pnpm --filter @bf/core build && pnpm --filter @bf/api build",
-    "test": "pnpm --filter @bf/core test && pnpm --filter @bf/api test",
-    "dev": "pnpm run build && pnpm --filter @bf/app dev",
-    "bf": "node packages/api/dist/cli-main.js",
-    "contract": "pnpm run build && pnpm --filter @bf/contract test",
-    "contract:rust": "cargo build --manifest-path rust/Cargo.toml -p bf-api -p bf-cli && BF_CONTRACT_TARGET=\"$PWD/rust/target/debug/bf-serve --data-dir {dataDir} --port {port}\" BF_CONTRACT_CLI=\"$PWD/rust/target/debug/bf\" BF_CONTRACT_MCP=\"$PWD/rust/target/debug/bf mcp\" pnpm --filter @bf/contract test",
+    "contract": "cargo build --manifest-path rust/Cargo.toml -p bf-api -p bf-cli -p bf-core --example seed_db && pnpm --filter @bf/contract test",
     "app:build": "bash rust/tools/build-app.sh",
-    "app:build:beta": "bash rust/tools/build-app.sh beta",
-    "dist:mac": "pnpm run build && pnpm --filter @bf/app dist:mac",
-    "dist:win": "pnpm run build && pnpm --filter @bf/app dist:win"
+    "app:build:beta": "bash rust/tools/build-app.sh beta"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
-      "electron",
       "esbuild"
     ]
   },

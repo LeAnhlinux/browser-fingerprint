@@ -5,10 +5,10 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const REPO = resolve(__dirname, '..', '..');
-const DEFAULT_TARGET = `node ${join(REPO, 'packages', 'api', 'dist', 'serve-main.js')} --data-dir {dataDir} --port {port}`;
-
-const DEFAULT_CLI = `node ${join(REPO, 'packages', 'api', 'dist', 'cli-main.js')}`;
-const DEFAULT_MCP = `node ${join(REPO, 'packages', 'api', 'dist', 'mcp-main.js')}`;
+const BIN = process.platform === 'win32' ? '.exe' : '';
+const DEFAULT_TARGET = `${join(REPO, 'rust', 'target', 'debug', `bf-serve${BIN}`)} --data-dir {dataDir} --port {port}`;
+const DEFAULT_CLI = join(REPO, 'rust', 'target', 'debug', `bf${BIN}`);
+const DEFAULT_MCP = `${DEFAULT_CLI} mcp`;
 
 export interface CallInit {
   body?: unknown;
