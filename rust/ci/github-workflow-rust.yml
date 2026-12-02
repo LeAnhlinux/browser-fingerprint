@@ -34,3 +34,6 @@ jobs:
       - run: pnpm --filter @bf/core test
       - run: pnpm --filter @bf/api test
       - run: pnpm --filter @bf/contract test
+      - run: pnpm --filter @bf/ui build
+      - run: cargo build --manifest-path rust/Cargo.toml -p bf-app
+      - run: pnpm contract:rust

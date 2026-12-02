@@ -1,0 +1,60 @@
+# CHƯA BẬT. Để bật: chép file này vào .github/workflows/ bằng một token có quyền `workflow`
+# (token hiện tại không có quyền đó nên không được tạo file trong .github/workflows/).
+name: release
+on:
+  push:
+    tags: ["v2.*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - name: Build (bản beta nếu tag có -beta)
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-beta* ]]; then pnpm app:build:beta; else pnpm app:build; fi
+      - name: Gom file và tính SHA-256
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp rust/target/release/bundle/dmg/*.dmg dist-release/ 2>/dev/null || true
+          cp rust/target/release/bundle/nsis/*.exe dist-release/ 2>/dev/null || true
+          cd dist-release
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: dist-release/*
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+      - name: Tạo bản phát hành nháp
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=""
+          if [[ "$GITHUB_REF_NAME" == *-beta* ]]; then flags="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" dist-release/* --repo "$GITHUB_REPOSITORY" --draft $flags \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Mã SHA-256 nằm trong các file .sha256 đi kèm. Bản nháp: kiểm tra rồi mới công bố."

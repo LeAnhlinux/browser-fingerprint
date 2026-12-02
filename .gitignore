@@ -9,3 +9,4 @@ docs/superpowers/
 .superpowers/
 rust/target/
 rust/crates/bf-app/gen/
+rust/crates/bf-app/binaries/
