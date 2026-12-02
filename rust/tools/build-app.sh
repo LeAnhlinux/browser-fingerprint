@@ -18,3 +18,8 @@ if [ "${1:-}" = "beta" ]; then
 else
   "$ROOT/node_modules/.bin/tauri" build
 fi
+
+case "$TRIPLE" in
+  *apple*) printf 'Đã tạo: %s\n' "$ROOT"/rust/target/release/bundle/dmg/*.dmg ;;
+  *windows*) printf 'Đã tạo: %s\n' "$ROOT"/rust/target/release/bundle/nsis/*.exe ;;
+esac

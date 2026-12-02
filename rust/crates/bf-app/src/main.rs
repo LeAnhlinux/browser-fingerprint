@@ -94,7 +94,9 @@ fn fatal(app: &tauri::AppHandle, msg: String) {
 }
 
 async fn init_app(handle: tauri::AppHandle, variant: Variant, data_dir: PathBuf) {
-    if variant == Variant::Beta {
+    // BF_DATA_DIR chỉ dành cho test và đo đạc: không bao giờ hỏi chép dữ liệu bản chính vào thư mục thử,
+    // và hộp thoại Có/Không sẽ chặn khởi động của các script chạy tự động.
+    if variant == Variant::Beta && env("BF_DATA_DIR").is_none() {
         beta::first_run(&handle, &data_dir).await;
     }
     if let Err(e) = std::fs::create_dir_all(&data_dir) {

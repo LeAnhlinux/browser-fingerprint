@@ -36,4 +36,6 @@ jobs:
       - run: pnpm --filter @bf/contract test
       - run: pnpm --filter @bf/ui build
       - run: cargo build --manifest-path rust/Cargo.toml -p bf-app
-      - run: pnpm contract:rust
+      # Chỉ macOS: script dùng cú pháp biến môi trường POSIX và đường dẫn không có .exe
+      - if: runner.os == 'macOS'
+        run: pnpm contract:rust

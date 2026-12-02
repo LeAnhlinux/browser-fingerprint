@@ -31,8 +31,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-release
-          cp rust/target/release/bundle/dmg/*.dmg dist-release/ 2>/dev/null || true
-          cp rust/target/release/bundle/nsis/*.exe dist-release/ 2>/dev/null || true
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cp rust/target/release/bundle/dmg/*.dmg dist-release/ || { echo "Thiếu file .dmg" >&2; exit 1; }
+          else
+            cp rust/target/release/bundle/nsis/*.exe dist-release/ || { echo "Thiếu file .exe" >&2; exit 1; }
+          fi
           cd dist-release
           for f in *; do
             if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
