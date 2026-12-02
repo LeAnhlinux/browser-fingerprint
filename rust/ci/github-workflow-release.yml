@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest]  # 2.x chỉ có macOS; Windows ở lại 1.0.1
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

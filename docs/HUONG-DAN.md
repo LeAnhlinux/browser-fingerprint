@@ -41,7 +41,7 @@ Browser Fingerprint quản lý nhiều **hồ sơ trình duyệt** tách biệt 
 **Windows.** Bản 2.0 chưa có cho Windows. Người dùng Windows tiếp tục dùng bản **1.0.1** (`Browser-Fingerprint-1.0.1-x64-setup.exe`). Bộ cài cài cho tài khoản Windows hiện tại (không cần quyền quản trị) và tạo lối tắt ngoài màn hình.
 
 - SmartScreen sẽ cảnh báo vì không có chữ ký số: bấm **Thông tin thêm** > **Vẫn chạy**.
-- Bản Windows chưa được chạy thử trên máy Windows thật. Nếu gặp lỗi, ghi lại thông báo lỗi.
+- Bản Windows (1.0.1) chưa được chạy thử trên máy Windows thật. Nếu gặp lỗi, ghi lại thông báo lỗi.
 
 **Lần mở đầu tiên**, app cần tải **nhân trình duyệt**: bản Chromium đã vá dấu vân tay, khoảng 140–190 MB. Bấm **Tải và cài nhân** và chờ thanh tiến trình chạy hết. File được tải từ GitHub và kiểm tra SHA-256 trước khi cài. Chỉ cần làm một lần.
 
@@ -146,7 +146,7 @@ Cột **Trạng thái** cho biết:
 | ● Đang chạy | Cửa sổ trình duyệt của hồ sơ đang mở. |
 | ● Đang chạy ẩn | Hồ sơ đang chạy không có cửa sổ, thường do app tạm mở để nhập hay xuất cookie, hoặc do một script chạy ẩn. |
 
-- Đóng cửa sổ cuối cùng của hồ sơ (hoặc tab cuối cùng) cũng là dừng hồ sơ, trên cả macOS lẫn Windows. Trên macOS app mất khoảng 2 giây để nhận ra rồi tự dừng.
+- Đóng cửa sổ cuối cùng của hồ sơ (hoặc tab cuối cùng) cũng là dừng hồ sơ, trên cả macOS lẫn Windows (bản 1.0.1). Trên macOS app mất khoảng 2 giây để nhận ra rồi tự dừng.
 - **Proxy chết thì hồ sơ không mở**, và app báo proxy nào không kết nối được. App không bao giờ tự chuyển sang kết nối trực tiếp, để IP thật của bạn không bị lộ.
 - **WebRTC hiện IP của proxy.** Lúc mở hồ sơ có proxy, app tra IP của proxy (qua chính proxy đó) rồi cho WebRTC báo đúng IP này, giống một trình duyệt Chrome thường đứng sau proxy. IP thật và IP mạng nội bộ không bao giờ lộ ra qua WebRTC. Nếu không tra được IP, app dùng IP của lần kiểm tra proxy gần nhất; không có cả hai thì WebRTC không báo IP nào. Với proxy xoay IP, WebRTC giữ IP của lúc mở hồ sơ.
 - **DNS đi qua proxy.** Tên miền bạn truy cập được proxy phân giải, máy bạn không tự hỏi DNS của nhà mạng.
@@ -283,7 +283,7 @@ Nhiều nền tảng cấm dùng nhiều tài khoản trong điều khoản dị
 Mọi thứ (danh sách hồ sơ, proxy, dữ liệu trình duyệt từng hồ sơ, extension, nhân) nằm trong:
 
 - **macOS:** `~/Library/Application Support/Browser Fingerprint`
-- **Windows:** `%APPDATA%\Browser Fingerprint`
+- **Windows (bản 1.0.1):** `%APPDATA%\Browser Fingerprint`
 
 Sao lưu: **thoát app** rồi chép cả thư mục này.
 

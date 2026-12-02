@@ -16,6 +16,7 @@ Từ bản 2.0, app là Rust + Tauri (`rust/`), giao diện React nằm ở `pac
 
 ```sh
 pnpm install
+# chạy một trong hai lệnh dưới
 pnpm --filter @bf/ui dev          # chỉ giao diện, tại http://localhost:5173
 cd rust/crates/bf-app && pnpm tauri dev   # app đầy đủ (tự chạy giao diện ở trên)
 ```
