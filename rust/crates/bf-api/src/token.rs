@@ -16,7 +16,7 @@ pub fn default_data_dir_for(os: &str, env: &dyn Fn(&str) -> Option<String>, home
 }
 
 /// Như `default_data_dir_for` nhưng với tên thư mục của app (bản chính hoặc beta).
-pub fn data_dir_for(app_name: &str, os: &str, env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
+fn data_dir_for(app_name: &str, os: &str, env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
     let non_empty = |k: &str| env(k).filter(|v| !v.is_empty());
     match os {
         "macos" => home.join("Library").join("Application Support").join(app_name),

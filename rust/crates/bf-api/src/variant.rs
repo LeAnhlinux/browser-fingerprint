@@ -85,6 +85,10 @@ fn copy_tree(ctx: &mut Ctx, from: &Path, to: &Path, link: bool) -> Result<(), St
 }
 
 fn copy_file(ctx: &mut Ctx, from: &Path, to: &Path, link: bool) -> Result<(), String> {
+    // Lần chạy lại sau lỗi: bỏ file dở dang ở đích (có thể chỉ đọc) trước khi ghi.
+    if fs::symlink_metadata(to).is_ok() {
+        fs::remove_file(to).map_err(|e| err(ctx, from, &e))?;
+    }
     if link && fs::hard_link(from, to).is_ok() {
         let len = fs::metadata(to).map_err(|e| err(ctx, from, &e))?.len();
         ctx.files += 1;
@@ -100,29 +104,33 @@ fn copy_file(ctx: &mut Ctx, from: &Path, to: &Path, link: bool) -> Result<(), St
     Ok(())
 }
 
+/// Chép dữ liệu bản chính sang beta. `db.sqlite` được chép CUỐI CÙNG nên sự có mặt của nó đánh dấu một lần chép trọn vẹn;
+/// nếu lỗi giữa chừng thì chạy lại được (file dở dang ở đích bị ghi đè).
 pub fn copy_from_main(main: &Path, beta: &Path) -> Result<CopyReport, String> {
-    if beta.join("db.sqlite").exists() {
+    if fs::symlink_metadata(beta.join("db.sqlite")).is_ok() {
         return Err("Thư mục của bản beta đã có dữ liệu; không chép đè".into());
     }
+    let is_file = |p: &Path| fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false);
+    let is_dir = |p: &Path| fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
     let mut ctx = Ctx { src_root: main, files: 0, bytes: 0, all_linked: true };
     fs::create_dir_all(beta).map_err(|e| format!("Không tạo được thư mục của bản beta ({:?})", e.kind()))?;
-    for name in ["db.sqlite", "api-token", "Local State"] {
-        let sp = main.join(name);
-        if fs::symlink_metadata(&sp).map(|m| m.is_file()).unwrap_or(false) {
-            copy_file(&mut ctx, &sp, &beta.join(name), false)?;
-        }
-    }
     for name in ["profiles", "extensions"] {
         let sp = main.join(name);
-        if fs::symlink_metadata(&sp).map(|m| m.is_dir()).unwrap_or(false) {
+        if is_dir(&sp) {
             copy_tree(&mut ctx, &sp, &beta.join(name), false)?;
         }
     }
     let mut engines_linked = false;
     let engines = main.join("engines");
-    if fs::symlink_metadata(&engines).map(|m| m.is_dir()).unwrap_or(false) {
+    if is_dir(&engines) {
         copy_tree(&mut ctx, &engines, &beta.join("engines"), true)?;
         engines_linked = ctx.all_linked;
+    }
+    for name in ["api-token", "Local State", "db.sqlite-wal", "db.sqlite-shm"] {
+        let sp = main.join(name);
+        if is_file(&sp) {
+            copy_file(&mut ctx, &sp, &beta.join(name), false)?;
+        }
     }
     #[cfg(unix)]
     {
@@ -131,6 +139,10 @@ pub fn copy_from_main(main: &Path, beta: &Path) -> Result<CopyReport, String> {
         if t.exists() {
             fs::set_permissions(&t, fs::Permissions::from_mode(0o600)).map_err(|e| format!("Không đặt được quyền cho api-token ({:?})", e.kind()))?;
         }
+    }
+    let db = main.join("db.sqlite");
+    if is_file(&db) {
+        copy_file(&mut ctx, &db, &beta.join("db.sqlite"), false)?;
     }
     Ok(CopyReport { files: ctx.files, bytes: ctx.bytes, engines_linked })
 }

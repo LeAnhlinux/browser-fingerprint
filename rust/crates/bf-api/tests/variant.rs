@@ -18,6 +18,7 @@ fn make_source(root: &Path) {
     w(root, "khac.txt", "x");
 }
 
+#[cfg(unix)]
 fn set_tree_mode(dir: &Path, dir_mode: u32, file_mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     for e in fs::read_dir(dir).unwrap() {
@@ -51,9 +52,10 @@ fn identifiers_names_ports() {
     assert!(Variant::Main.data_dir().ends_with("Browser Fingerprint"));
 }
 
+#[cfg(unix)]
 #[test]
 fn copies_expected_items_and_hard_links_engines() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let t = tempfile::tempdir().unwrap();
     let (src, dst) = (t.path().join("main"), t.path().join("beta"));
     make_source(&src);
@@ -65,10 +67,10 @@ fn copies_expected_items_and_hard_links_engines() {
     assert_eq!(fs::metadata(src.join("engines/148/marker")).unwrap().ino(), fs::metadata(dst.join("engines/148/marker")).unwrap().ino());
     assert!(r.engines_linked);
     assert!(r.files >= 6 && r.bytes > 0);
-    use std::os::unix::fs::PermissionsExt;
     assert_eq!(fs::metadata(dst.join("api-token")).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn works_with_read_only_source() {
     let t = tempfile::tempdir().unwrap();
@@ -100,4 +102,38 @@ async fn detects_listener() {
     assert!(main_app_running(port).await);
     drop(l);
     assert!(!main_app_running(port).await);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_copy_leaves_no_db_and_retry_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let (src, dst) = (t.path().join("main"), t.path().join("beta"));
+    make_source(&src);
+    w(&src, "db.sqlite-wal", "wal");
+    w(&src, "profiles/p2/Secret", "s");
+    let bad = src.join("profiles/p2/Secret");
+    fs::set_permissions(&bad, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = copy_from_main(&src, &dst);
+    fs::set_permissions(&bad, fs::Permissions::from_mode(0o644)).unwrap();
+    let e = r.unwrap_err();
+    assert!(e.contains("profiles") && e.contains("PermissionDenied"), "{e}");
+    assert!(!dst.join("db.sqlite").exists());
+    copy_from_main(&src, &dst).unwrap();
+    assert_eq!(fs::read(dst.join("db.sqlite")).unwrap(), b"db");
+    assert_eq!(fs::read(dst.join("db.sqlite-wal")).unwrap(), b"wal");
+    assert_eq!(fs::read(dst.join("profiles/p2/Secret")).unwrap(), b"s");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_in_source_are_not_copied() {
+    let t = tempfile::tempdir().unwrap();
+    let (src, dst) = (t.path().join("main"), t.path().join("beta"));
+    make_source(&src);
+    std::os::unix::fs::symlink("/etc/hosts", src.join("profiles/p1/link")).unwrap();
+    copy_from_main(&src, &dst).unwrap();
+    assert!(dst.join("profiles/p1/Default/Cookies").exists());
+    assert!(fs::symlink_metadata(dst.join("profiles/p1/link")).is_err());
 }
