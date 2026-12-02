@@ -72,7 +72,7 @@ pub fn mcp_files_dir(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, St
         }
         return Ok(normalize_lexical(&p));
     }
-    let token_file = env("BF_API_TOKEN_FILE").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| token_path(&default_data_dir()));
+    let token_file = crate::variant::default_token_file(std::env::current_exe().ok().as_deref(), env);
     Ok(normalize_lexical(&token_file.parent().map(Path::to_path_buf).unwrap_or_default().join("mcp-files")))
 }
 

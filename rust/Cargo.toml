@@ -5,7 +5,7 @@ members = ["crates/bf-core", "crates/bf-api", "crates/bf-cli", "crates/bf-app"]
 [workspace.package]
 edition = "2021"
 license = "MIT"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 
 [workspace.dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }

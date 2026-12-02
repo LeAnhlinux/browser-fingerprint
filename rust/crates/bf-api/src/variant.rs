@@ -1,5 +1,5 @@
 //! Bản chính và bản beta của app: tên, cổng, thư mục dữ liệu, và việc chép dữ liệu bản chính sang beta ở lần chạy đầu.
-use crate::token::app_data_dir;
+use crate::token::{app_data_dir, token_path};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,6 +36,35 @@ impl Variant {
     pub fn data_dir(self) -> PathBuf {
         app_data_dir(self.app_name())
     }
+}
+
+/// Bản của app mà file chạy `exe` thuộc về: nằm trong "Browser Fingerprint Beta.app/Contents/MacOS" thì là beta.
+pub fn variant_for_exe(exe: &Path) -> Variant {
+    let comps: Vec<_> = exe.components().map(|c| c.as_os_str()).collect();
+    let beta = comps.windows(3).any(|w| w[0] == "Browser Fingerprint Beta.app" && w[1] == "Contents" && w[2] == "MacOS");
+    if beta {
+        Variant::Beta
+    } else {
+        Variant::Main
+    }
+}
+
+/// Cổng và file token cho `bf` và `bf mcp`: biến môi trường thắng, không thì theo bản app chứa file chạy `exe`.
+pub fn resolve_conn(exe: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<(u16, PathBuf), String> {
+    let variant = exe.map(variant_for_exe).unwrap_or(Variant::Main);
+    let port = match env("BF_API_PORT").filter(|v| !v.is_empty()) {
+        None => variant.default_port(),
+        Some(raw) => raw.parse::<u16>().ok().filter(|p| *p >= 1).ok_or("BF_API_PORT không hợp lệ")?,
+    };
+    Ok((port, default_token_file(exe, env)))
+}
+
+/// File token: BF_API_TOKEN_FILE nếu có, không thì token trong thư mục dữ liệu của bản chứa file chạy `exe`.
+pub fn default_token_file(exe: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    env("BF_API_TOKEN_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| token_path(&exe.map(variant_for_exe).unwrap_or(Variant::Main).data_dir()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,4 +183,58 @@ pub fn copy_from_main(main: &Path, beta: &Path) -> Result<CopyReport, String> {
         r?;
     }
     Ok(CopyReport { files: ctx.files, bytes: ctx.bytes, engines_linked })
+}
+
+#[cfg(test)]
+mod exe_detect_tests {
+    use super::*;
+
+    const MAIN_EXE: &str = "/Applications/Browser Fingerprint.app/Contents/MacOS/bf";
+    const BETA_EXE: &str = "/Volumes/x/Browser Fingerprint Beta.app/Contents/MacOS/bf";
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn main_app_path_uses_main_defaults() {
+        let (port, file) = resolve_conn(Some(Path::new(MAIN_EXE)), &no_env).unwrap();
+        assert_eq!(port, 47800);
+        assert_eq!(file, token_path(&Variant::Main.data_dir()));
+    }
+
+    #[test]
+    fn beta_app_path_uses_beta_defaults() {
+        let (port, file) = resolve_conn(Some(Path::new(BETA_EXE)), &no_env).unwrap();
+        assert_eq!(port, 47801);
+        assert_eq!(file, token_path(&app_data_dir("Browser Fingerprint Beta")));
+    }
+
+    #[test]
+    fn env_overrides_beat_detection() {
+        let env = |k: &str| match k {
+            "BF_API_PORT" => Some("5555".to_string()),
+            "BF_API_TOKEN_FILE" => Some("/tmp/t/api-token".to_string()),
+            _ => None,
+        };
+        let (port, file) = resolve_conn(Some(Path::new(BETA_EXE)), &env).unwrap();
+        assert_eq!(port, 5555);
+        assert_eq!(file, PathBuf::from("/tmp/t/api-token"));
+    }
+
+    #[test]
+    fn invalid_port_is_an_error_and_empty_env_counts_as_unset() {
+        let bad = |k: &str| (k == "BF_API_PORT").then(|| "abc".to_string());
+        assert!(resolve_conn(Some(Path::new(BETA_EXE)), &bad).is_err());
+        let empty = |_: &str| Some(String::new());
+        assert_eq!(resolve_conn(Some(Path::new(BETA_EXE)), &empty).unwrap().0, 47801);
+    }
+
+    #[test]
+    fn unrelated_or_missing_path_is_main() {
+        for p in ["/usr/local/bin/bf", "/x/Browser Fingerprint Beta.app/bf", "/x/Browser Fingerprint Beta.app/Contents/Resources/bf", "/x/Not Browser Fingerprint Beta.app/Contents/MacOS/bf"] {
+            assert_eq!(variant_for_exe(Path::new(p)), Variant::Main, "{p}");
+        }
+        assert_eq!(resolve_conn(None, &no_env).unwrap().0, 47800);
+    }
 }

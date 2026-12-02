@@ -1,7 +1,6 @@
 //! Dịch từ packages/api/src/client.ts.
-use crate::token::{default_data_dir, read_token, token_path, DEFAULT_PORT};
+use crate::token::read_token;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,10 +155,7 @@ impl ApiClient {
 
 /// Máy khách cho CLI và MCP: cổng và file token lấy từ biến môi trường, không thì dùng mặc định của app.
 pub fn client_from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<ApiClient, String> {
-    let port = match env("BF_API_PORT").filter(|v| !v.is_empty()) {
-        None => DEFAULT_PORT,
-        Some(raw) => raw.parse::<u16>().ok().filter(|p| *p >= 1).ok_or("BF_API_PORT không hợp lệ")?,
-    };
-    let file: PathBuf = env("BF_API_TOKEN_FILE").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| token_path(&default_data_dir()));
+    let exe = std::env::current_exe().ok();
+    let (port, file) = crate::variant::resolve_conn(exe.as_deref(), env)?;
     Ok(ApiClient::new(TokenSource::Reader(Arc::new(move || read_token(&file))), port, REQUEST_TIMEOUT))
 }

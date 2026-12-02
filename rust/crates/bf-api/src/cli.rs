@@ -36,7 +36,7 @@ pub const USAGE: &str = r#"Cách dùng: bf <lệnh> [tuỳ chọn]
   mcp                                chạy máy chủ MCP qua stdio (cho Claude Desktop, Cursor...)
 
 Tuỳ chọn chung: --json (in JSON), -h/--help
-App Browser Fingerprint phải đang mở. Biến môi trường: BF_API_PORT, BF_API_TOKEN_FILE."#;
+App Browser Fingerprint phải đang mở. Biến môi trường: BF_API_PORT, BF_API_TOKEN_FILE (để trống thì tự nhận bản beta theo vị trí file bf)."#;
 
 enum CliError {
     Usage(String),
