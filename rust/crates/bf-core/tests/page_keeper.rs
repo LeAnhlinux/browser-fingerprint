@@ -57,7 +57,7 @@ async fn screen_only_no_script() {
 async fn refused_auto_attach_or_unreachable_fails() {
     let (url, _, _) = ws_support::serve(Arc::new(|m: &Value| vec![json!({"id": m["id"], "error": {"message": "no"}})])).await;
     assert_eq!(start_page_keeper(&url, PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(2)).await.unwrap_err(), "Nhân từ chối tự gắn vào tab");
-    assert_eq!(start_page_keeper("ws://127.0.0.1:9/x", PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(1)).await.unwrap_err(), "Không kết nối được CDP để gắn vào tab");
+    assert_eq!(start_page_keeper("ws://127.0.0.1:9/x", PageSpec { screen: None, script: Some("S".into()) }, Duration::from_secs(5))  /* Windows thử lại SYN ~2 giây trước khi báo từ chối */.await.unwrap_err(), "Không kết nối được CDP để gắn vào tab");
 }
 
 #[tokio::test]
