@@ -26,18 +26,19 @@ Browser Fingerprint quản lý nhiều **hồ sơ trình duyệt** tách biệt 
 12. [Mẹo để không bị lộ](#12-mẹo-để-không-bị-lộ)
 13. [Dữ liệu nằm ở đâu, sao lưu thế nào](#13-dữ-liệu-nằm-ở-đâu-sao-lưu-thế-nào)
 14. [Câu hỏi thường gặp](#14-câu-hỏi-thường-gặp)
-15. [Bản beta 2.0 (viết lại bằng Rust)](#15-bản-beta-20-viết-lại-bằng-rust)
+15. [Nâng cấp từ 1.x lên 2.0](#15-nâng-cấp-từ-1x-lên-20)
 
 ---
 
 ## 1. Cài đặt và lần mở đầu tiên
 
-**macOS (chỉ Mac chip Apple: M1, M2, M3, M4…).** Mở file `Browser-Fingerprint-<phiên bản>-arm64.dmg` và kéo app vào thư mục Applications.
+**macOS (chỉ Mac chip Apple: M1, M2, M3, M4…).** Mở file `Browser Fingerprint_2.0.0_aarch64.dmg` và kéo app vào thư mục Applications. Bộ cài khoảng 9 MB.
 
 - App không có chữ ký số của Apple. File dmg bạn tự build trên máy mình thì mở được ngay.
 - Nếu chép sang máy khác, lần đầu macOS sẽ chặn. Bấm chuột phải vào app > **Mở** > **Mở**, hoặc vào **Cài đặt hệ thống > Quyền riêng tư và bảo mật** và bấm **Vẫn mở**.
+- Đang dùng bản 1.x? Xem [mục 15](#15-nâng-cấp-từ-1x-lên-20): kéo đè lên app cũ, dữ liệu giữ nguyên.
 
-**Windows (64-bit).** Chạy `Browser-Fingerprint-<phiên bản>-x64-setup.exe`. Bộ cài cài cho tài khoản Windows hiện tại (không cần quyền quản trị) và tạo lối tắt ngoài màn hình.
+**Windows.** Bản 2.0 chưa có cho Windows. Người dùng Windows tiếp tục dùng bản **1.0.1** (`Browser-Fingerprint-1.0.1-x64-setup.exe`). Bộ cài cài cho tài khoản Windows hiện tại (không cần quyền quản trị) và tạo lối tắt ngoài màn hình.
 
 - SmartScreen sẽ cảnh báo vì không có chữ ký số: bấm **Thông tin thêm** > **Vẫn chạy**.
 - Bản Windows chưa được chạy thử trên máy Windows thật. Nếu gặp lỗi, ghi lại thông báo lỗi.
@@ -255,8 +256,8 @@ Khi app đang mở, nó chạy một **API cục bộ** tại `http://127.0.0.1:
 Ba cách dùng:
 
 - **Playwright / Puppeteer:** khởi động hồ sơ qua API để lấy địa chỉ CDP (`ws://127.0.0.1:…`), rồi nối vào bằng `chromium.connectOverCDP(địa_chỉ)`.
-- **Lệnh `bf`** trong Terminal. Ví dụ `pnpm bf list` để liệt kê hồ sơ, hoặc `pnpm bf start <mã> --headless` để chạy ẩn và in địa chỉ CDP.
-- **Trợ lý AI** (Claude Code và các trợ lý hỗ trợ MCP): 14 công cụ để tạo, khởi động, dừng hồ sơ, nhập, xuất cookie và giải captcha qua CapMonster.
+- **Lệnh `bf`** trong Terminal. Lệnh nằm sẵn trong app, không cần cài thêm: `"/Applications/Browser Fingerprint.app/Contents/MacOS/bf" list` để liệt kê hồ sơ, hoặc `... bf start <mã> --headless` để chạy ẩn và in địa chỉ CDP.
+- **Trợ lý AI** (Claude Code và các trợ lý hỗ trợ MCP): gắn bằng `claude mcp add browser-fingerprint -- "/Applications/Browser Fingerprint.app/Contents/MacOS/bf" mcp`. Có 14 công cụ để tạo, khởi động, dừng hồ sơ, nhập, xuất cookie và giải captcha qua CapMonster.
 
 Cách cài và ví dụ đầy đủ nằm trong [README](../README.md), mục "API cục bộ, CLI và MCP".
 
@@ -306,35 +307,39 @@ Extension chỉ nạp khi khởi động. Dừng hồ sơ rồi khởi động l
 **Một hồ sơ hiện "Đang chạy ẩn" mà tôi không mở.**
 App đang tạm mở hồ sơ đó để nhập hoặc xuất cookie, hoặc một script đã khởi động nó qua API. Bấm dừng nếu cần.
 
-**Tôi chạy cả bản cài và bản `pnpm dev`.**
-Hai bản dùng chung một thư mục dữ liệu. Chỉ mở một bản mỗi lúc.
+**Tôi mở cả bản cài và bản chạy từ mã nguồn (`pnpm tauri dev`).**
+Hai bản dùng chung một thư mục dữ liệu và cổng 47800. Chỉ mở một bản mỗi lúc.
+
+**Tôi đóng cửa sổ rồi mà app vẫn chạy.**
+Đúng thiết kế trên macOS: nút đỏ chỉ đóng cửa sổ, app, API và các hồ sơ đang chạy vẫn chạy nền. Bấm biểu tượng trên Dock để mở lại cửa sổ. Muốn tắt hẳn: **Cmd+Q**.
+
+**Tôi dùng Windows, có bản 2.0 không?**
+Chưa. Hãy dùng bản 1.0.1.
 
 **Thanh bên ghi "API lỗi".**
 Thường do cổng 47800 đang bị chương trình khác dùng (ví dụ đang mở hai app). Trang Cài đặt ghi lý do cụ thể. App vẫn dùng bình thường, chỉ API không chạy.
 
-## 15. Bản beta 2.0 (viết lại bằng Rust)
+## 15. Nâng cấp từ 1.x lên 2.0
 
-Bản 2.0 là app viết lại bằng Rust và Tauri, giao diện và chức năng như bản 1.x nhưng nhẹ hơn nhiều: khi chưa mở hồ sơ nào và cửa sổ đã đóng, app chạy nền khoảng 70 MB RAM (bản 1.x khoảng 260–370 MB). Khi cửa sổ đang mở, app dùng khoảng 160 MB. Bản beta hiện chỉ có cho macOS chip Apple.
+Bản 2.0 là app viết lại bằng Rust và Tauri (thay cho Electron của bản 1.x). Giao diện và chức năng giữ nguyên, nhưng nhẹ hơn nhiều: khi chưa mở hồ sơ nào và cửa sổ đã đóng, app chạy nền khoảng 70 MB RAM (bản 1.x khoảng 260–370 MB). Khi cửa sổ đang mở, app dùng khoảng 160 MB. Bộ cài khoảng 9 MB. Hiện chỉ có cho macOS chip Apple; Windows ở lại bản 1.0.1.
 
-**Cài cạnh bản 1.x.** Bản beta là một app riêng tên **Browser Fingerprint Beta**, cài song song với bản 1.x:
-- dữ liệu riêng ở `~/Library/Application Support/Browser Fingerprint Beta`;
-- API cục bộ ở cổng **47801** (bản 1.x dùng 47800);
-- không bao giờ ghi vào thư mục dữ liệu của bản 1.x.
+**Cách nâng cấp trên macOS.**
+1. Thoát bản 1.x (Cmd+Q).
+2. Mở file `Browser Fingerprint_2.0.0_aarch64.dmg`, kéo **Browser Fingerprint.app** vào Applications, chọn **Thay thế** (Replace).
+3. Mở app. Lần đầu bấm chuột phải > **Mở** > **Mở** vì app không có chữ ký số.
 
-**Lần mở đầu tiên.**
-- Nếu máy có dữ liệu của bản 1.x, app hỏi có chép hồ sơ, proxy, extension và cookie sang bản beta không. Nếu bản 1.x đang mở, app nhắc thoát nó trước rồi mới chép. Nhân trình duyệt được dùng chung, không tốn thêm chỗ.
-- macOS hỏi quyền đọc khoá **"Browser Fingerprint Safe Storage"** trong Keychain (khoá giải mã mật khẩu proxy và key CapMonster của bản 1.x). Nhập mật khẩu máy và bấm **Luôn cho phép**.
-- App không có chữ ký số của Apple: lần đầu bấm chuột phải vào app > **Mở** > **Mở**.
+Dữ liệu được giữ nguyên: cùng thư mục `~/Library/Application Support/Browser Fingerprint`, cùng cổng API 47800, cùng token. Hồ sơ, proxy, extension, cookie và script đang gọi API đều chạy tiếp, không phải cấu hình lại. Nhân trình duyệt đã tải cũng dùng lại.
+
+**Keychain hỏi một lần.** macOS hỏi quyền đọc khoá **"Browser Fingerprint Safe Storage"** (khoá giải mã mật khẩu proxy và key CapMonster mà bản 1.x đã lưu). Nhập mật khẩu máy và bấm **Luôn cho phép** (**Always Allow**). Chọn "Luôn cho phép" thì lần sau không hỏi nữa.
 
 **Đóng cửa sổ không tắt app.** Bấm nút đỏ chỉ đóng cửa sổ; app, API và các hồ sơ đang chạy vẫn chạy nền. Bấm biểu tượng trên Dock để mở lại cửa sổ (giao diện tải lại). Muốn tắt hẳn: **Cmd+Q**, mọi hồ sơ sẽ được dừng gọn.
 
-**Lệnh `bf` và MCP.** Lệnh `bf` nằm sẵn trong app: `/Applications/Browser Fingerprint Beta.app/Contents/MacOS/bf`. Lệnh này mặc định nói chuyện với bản 1.x; để trỏ tới bản beta, đặt hai biến môi trường:
+**Lệnh `bf` và MCP.** Lệnh `bf` nằm sẵn trong app: `/Applications/Browser Fingerprint.app/Contents/MacOS/bf`. Các lệnh `node packages/api/dist/...` của bản 1.x không còn nữa; dùng `bf` thay thế. Với trợ lý AI:
 
 ```bash
-export BF_API_PORT=47801
-export BF_API_TOKEN_FILE="$HOME/Library/Application Support/Browser Fingerprint Beta/api-token"
+claude mcp add browser-fingerprint -- "/Applications/Browser Fingerprint.app/Contents/MacOS/bf" mcp
 ```
 
-Với trợ lý AI, cấu hình MCP dùng lệnh `bf mcp` (đường dẫn như trên) kèm hai biến môi trường này trong mục `env` của cấu hình.
+**Về bản beta (2.0.0-beta.1).** Nếu bạn từng thử bản beta, nó là một app riêng tên **Browser Fingerprint Beta**, có dữ liệu riêng ở `~/Library/Application Support/Browser Fingerprint Beta` và cổng API **47801**. Bản beta không bao giờ ghi vào dữ liệu bản 1.x. Bạn có thể giữ nó hoặc xoá app và thư mục dữ liệu của nó. Khi chạy `bf` từ trong app beta, lệnh tự nhắm tới bản beta (cổng 47801 và token của nó), trừ khi bạn đặt `BF_API_PORT` hoặc `BF_API_TOKEN_FILE`.
 
-**Gặp lỗi?** Ghi lại thông báo lỗi và các bước đã làm. Có thể quay về bản 1.x bất cứ lúc nào: dữ liệu bản 1.x không bị bản beta thay đổi.
+**Gặp lỗi?** Ghi lại thông báo lỗi và các bước đã làm. Muốn quay về bản 1.x, cài lại file dmg của bản 1.x; thư mục dữ liệu vẫn dùng chung.

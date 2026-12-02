@@ -21,7 +21,7 @@ Mọi target phải:
 ## Cách chạy
 
 - `pnpm contract` (build `bf-api`, `bf-cli` và example `seed_db` rồi chạy toàn bộ bộ test).
-- `BF_CONTRACT_ENGINES_DIR=... pnpm --filter @bf/contract test` để trỏ tới thư mục engine.
+- `BF_CONTRACT_ENGINES_DIR=$PWD/.engines pnpm contract` để bật các ca dùng nhân thật (cần thư mục nhân đã tải).
 - Cần `cargo` trong PATH: dữ liệu mẫu do `cargo run -p bf-core --example seed_db` ghi.
 
 ## Biến môi trường

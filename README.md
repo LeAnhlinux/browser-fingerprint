@@ -6,40 +6,52 @@ Trình quản lý hồ sơ trình duyệt tách biệt (antidetect) dùng cá nh
 
 ## Yêu cầu
 
-- Node >= 22.12
-- pnpm 10
-- macOS. Mã cho Windows đã được viết nhưng chưa được kiểm thử.
+- Rust (rustup, toolchain stable)
+- Node >= 22.12 và pnpm 10 (chỉ cho giao diện React trong `packages/ui` và bộ test hộp đen `contract/`)
+- macOS chip Apple. Bản 2.0 chưa có bản dựng cho Windows; người dùng Windows tiếp tục dùng bản 1.0.1.
 
-## Chạy
+Từ bản 2.0, app là Rust + Tauri (`rust/`), giao diện React nằm ở `packages/ui`. Các gói Node `packages/core`, `packages/api`, `packages/app` của bản 1.x (Electron) đã bị gỡ.
+
+## Chạy khi phát triển
 
 ```sh
 pnpm install
-pnpm dev
+pnpm --filter @bf/ui dev          # chỉ giao diện, tại http://localhost:5173
+cd rust/crates/bf-app && pnpm tauri dev   # app đầy đủ (tự chạy giao diện ở trên)
 ```
 
 Lần chạy đầu tiên, ứng dụng tải nhân fingerprint-chromium (khoảng 140 MB) từ GitHub Releases và kiểm tra SHA-256 trước khi dùng. Đặt biến môi trường `BF_ENGINES_DIR` để dùng lại một thư mục nhân đã có.
 
 ## Đóng gói bộ cài
 
-Cả hai lệnh chạy được trên Mac; file ra nằm ở `packages/app/dist/`.
-
 ```sh
-pnpm dist:mac   # Browser-Fingerprint-<phiên bản>-arm64.dmg (chỉ Mac chip Apple)
-pnpm dist:win   # Browser-Fingerprint-<phiên bản>-x64-setup.exe
+CI=true pnpm app:build        # rust/target/release/bundle/dmg/Browser Fingerprint_2.0.0_aarch64.dmg
+CI=true pnpm app:build:beta   # bản beta: app riêng "Browser Fingerprint Beta", dữ liệu và cổng riêng
 ```
 
-- Bộ cài không chứa nhân trình duyệt: app tải nhân ở lần mở đầu tiên, như khi chạy bằng `pnpm dev`. Bộ cài Mac chỉ có bản cho chip Apple vì nhân macOS chỉ phát hành bản arm64.
-- App đã cài dùng chung thư mục dữ liệu với `pnpm dev` (trên Mac là `~/Library/Application Support/Browser Fingerprint`), nên hồ sơ tạo ở bản nào cũng thấy ở bản kia. Đừng mở cả hai cùng lúc.
-- Bộ cài không có chữ ký số. Trên Mac, file dmg bạn tự build trên máy mình mở được ngay; nếu chép sang máy khác, lần đầu bấm chuột phải vào app > Mở, hoặc vào Cài đặt hệ thống > Quyền riêng tư và bảo mật > Vẫn mở. Trên Windows, SmartScreen sẽ cảnh báo: bấm "Thông tin thêm" > "Vẫn chạy".
-- Bộ cài Windows cài cho người dùng hiện tại (không cần quyền quản trị) và tạo lối tắt ngoài màn hình.
-- Lệnh `bf` và MCP server không nằm trong bộ cài: vẫn chạy từ thư mục kho như mục "API cục bộ, CLI và MCP" bên dưới, và nói chuyện được với app đã cài.
+- `CI=true` cần khi build trên máy cục bộ: không có nó, bước làm đẹp file dmg gọi Finder qua AppleScript và đứng chờ cấp quyền.
+- Bộ cài khoảng 9 MB, không chứa nhân trình duyệt: app tải nhân ở lần mở đầu tiên. Chỉ có bản cho chip Apple vì nhân macOS chỉ phát hành bản arm64.
+- App đã cài dùng thư mục dữ liệu `~/Library/Application Support/Browser Fingerprint`, cổng API 47800 và token của bản 1.x. Bản beta dùng thư mục `Browser Fingerprint Beta` và cổng 47801, không đụng tới dữ liệu chính.
+- Bộ cài không có chữ ký số. Dmg bạn tự build trên máy mình mở được ngay; nếu chép sang máy khác, lần đầu bấm chuột phải vào app > Mở, hoặc vào Cài đặt hệ thống > Quyền riêng tư và bảo mật > Vẫn mở.
+- Lệnh `bf` và MCP server nằm ngay trong app: `/Applications/Browser Fingerprint.app/Contents/MacOS/bf` (xem mục "API cục bộ, CLI và MCP" bên dưới).
+- Đo thử bộ cài đã build: `bash rust/tools/smoke-app.sh <dmg|app>` (khởi động, gọi API, thoát) và `bash rust/tools/measure-ram.sh [--hidden] <dmg|app>` (đo RAM; `--hidden` đo khi cửa sổ đóng).
 
 ## Kiểm thử
 
+Chạy trong thư mục `rust/`:
+
 ```sh
-pnpm test                              # kiểm thử đơn vị của packages/core và packages/api
-pnpm --filter @bf/core test:engine     # dùng nhân thật, mở cửa sổ trình duyệt thật trong vài giây
-pnpm run build && pnpm --filter @bf/api test:engine   # API, CLI và MCP với nhân thật (trình duyệt chạy ẩn)
+cargo test                                   # kiểm thử đơn vị và tích hợp
+cargo clippy --all-targets -- -D warnings
+# nhân thật, mở trình duyệt thật trong vài giây (cần một thư mục nhân đã tải):
+BF_TEST_ENGINES_DIR=$PWD/../.engines cargo test -p bf-core --test core_real -- --ignored --test-threads=1
+```
+
+Từ thư mục gốc của kho, bộ test hộp đen `contract/` chạy HTTP, CLI và MCP lên các binary Rust (xem [contract/README.md](contract/README.md)):
+
+```sh
+pnpm contract                                       # không cần nhân
+BF_CONTRACT_ENGINES_DIR=$PWD/.engines pnpm contract # bật thêm các ca dùng nhân thật
 ```
 
 ## Kiểm tra proxy và dịch vụ tra IP
@@ -54,7 +66,7 @@ Khi dán danh sách proxy, dòng bắt đầu bằng `#` được coi là chú t
 
 ## WebRTC và DNS khi dùng proxy
 
-Nhân chặn mọi kết nối UDP không đi qua proxy, nên WebRTC thật không lộ được IP thật hay IP nội bộ. Để trang thấy giống Chrome thường đứng sau proxy, app tra IP ra ngoài của proxy lúc mở hồ sơ (cùng dịch vụ tra IP ở trên, hạn 5 giây, chạy song song lúc nhân khởi động; không tra được thì dùng IP của lần kiểm tra gần nhất), rồi qua kết nối CDP chèn một script vào mọi tab và iframe trước script của trang (`packages/core/src/webrtc-spoof.ts`). Script bọc `RTCPeerConnection`: trang thấy một ứng viên `host` dạng mDNS (`xxxx.local`), và khi có cấu hình máy chủ STUN/TURN thì thêm ứng viên `srflx` mang IP proxy; SDP của `localDescription` khớp theo. Các hàm bị bọc trả `toString()` như hàm gốc.
+Nhân chặn mọi kết nối UDP không đi qua proxy, nên WebRTC thật không lộ được IP thật hay IP nội bộ. Để trang thấy giống Chrome thường đứng sau proxy, app tra IP ra ngoài của proxy lúc mở hồ sơ (cùng dịch vụ tra IP ở trên, hạn 5 giây, chạy song song lúc nhân khởi động; không tra được thì dùng IP của lần kiểm tra gần nhất), rồi qua kết nối CDP chèn một script vào mọi tab và iframe trước script của trang (`rust/crates/bf-core/src/webrtc_spoof.rs`). Script bọc `RTCPeerConnection`: trang thấy một ứng viên `host` dạng mDNS (`xxxx.local`), và khi có cấu hình máy chủ STUN/TURN thì thêm ứng viên `srflx` mang IP proxy; SDP của `localDescription` khớp theo. Các hàm bị bọc trả `toString()` như hàm gốc.
 
 Giới hạn: không có kết nối WebRTC thật nào, nên gọi video P2P không chạy (dịch vụ có TURN qua TCP vẫn có thể chạy qua proxy); sự kiện ứng viên giả có `isTrusted` là `false`; `getStats()` không có ứng viên giả; trang thử kết nối STUN thật rồi chờ phản hồi có thể nhận ra.
 
@@ -112,7 +124,14 @@ Nối Playwright vào trình duyệt đó:
 const browser = await chromium.connectOverCDP(cdpUrl);
 ```
 
-**CLI.** Chạy `pnpm run build` một lần, sau đó dùng `pnpm bf <lệnh>` (app phải đang mở):
+**CLI.** Lệnh `bf` nằm sẵn trong app, không cần cài thêm (app phải đang mở):
+
+```sh
+BF="/Applications/Browser Fingerprint.app/Contents/MacOS/bf"
+"$BF" list
+```
+
+Có thể đặt alias `alias bf='"/Applications/Browser Fingerprint.app/Contents/MacOS/bf"'`. Các lệnh:
 
 - `info`, `list`, `show <mã>`, `create <tên>`, `update <mã>`, `delete <mã>`
 - `start <mã> [--headless]` (in địa chỉ CDP), `stop <mã>`
@@ -121,14 +140,16 @@ const browser = await chromium.connectOverCDP(cdpUrl);
 - `captcha balance`, `captcha solve '<task JSON>'|@file [--timeout <giây>]` (in lời giải)
 - `--json` để in JSON, `--help` để xem đầy đủ tuỳ chọn
 
+Khi chạy từ trong app bản beta, `bf` tự nhắm tới bản beta (cổng 47801 và token của nó), trừ khi bạn đặt `BF_API_PORT` hoặc `BF_API_TOKEN_FILE`.
+
 ```sh
-CDP=$(pnpm -s bf start <mã> --headless)
+CDP=$("$BF" start <mã> --headless)
 ```
 
 **MCP.** Cho Claude Code dùng các thao tác trên qua MCP (stdio):
 
 ```sh
-claude mcp add browser-fingerprint -- node <đường dẫn tuyệt đối tới kho>/packages/api/dist/mcp-main.js
+claude mcp add browser-fingerprint -- "/Applications/Browser Fingerprint.app/Contents/MacOS/bf" mcp
 ```
 
 14 công cụ: `list_profiles`, `get_profile`, `create_profile`, `update_profile`, `delete_profile`, `start_profile`, `stop_profile`, `import_cookies`, `export_cookies`, `list_groups`, `list_proxies`, `check_proxy`, `captcha_balance`, `solve_captcha`. `delete_profile` xoá vĩnh viễn hồ sơ và dữ liệu của nó; `update_profile` đổi được cả `proxyId`. Cả hai nằm trong tầm tay của trợ lý nào bạn gắn MCP vào.
@@ -149,7 +170,7 @@ API key nhập ở trang Cài đặt, lưu mã hoá trong cơ sở dữ liệu c
 - **Cho script:** `solve` gọi `createTask`, rồi hỏi `getTaskResult` mỗi 3 giây, chờ mặc định 120 giây (10–280). `task` truyền nguyên theo [tài liệu API của CapMonster](https://docs.capmonster.cloud/docs/api/methods/create-task), ví dụ:
 
 ```sh
-pnpm bf captcha solve '{"type":"TurnstileTask","websiteURL":"https://example.com","websiteKey":"0x4AAAA..."}'
+"$BF" captcha solve '{"type":"TurnstileTask","websiteURL":"https://example.com","websiteKey":"0x4AAAA..."}'
 ```
 
 Giới hạn: lệnh gọi API CapMonster đi bằng IP thật của máy (không qua proxy của hồ sơ; task nào cần proxy thì tự điền các trường proxy trong task); key nằm dạng chữ trong `defaultSettings.json` trong thư mục extension của app (xoá key trong Cài đặt thì app xoá luôn ở đó); gói tải về chỉ được kiểm là zip có đúng tên và file cài đặt của CapMonster, không kiểm chữ ký hay mã băm; tối đa 10 lượt giải chạy cùng lúc; gói extension của CapMonster không nằm trong repo.
@@ -157,7 +178,7 @@ Giới hạn: lệnh gọi API CapMonster đi bằng IP thật của máy (khôn
 ## Giới hạn đã biết
 
 - Nhân là bản dựng của bên thứ ba, mã nguồn bản vá được công bố chậm khoảng một tháng. Không dùng các hồ sơ này cho ví tiền mã hoá giá trị cao.
-- Bộ cài Windows build được nhưng chưa từng được chạy thử trên máy Windows; phần riêng của Windows trong app (giải nén nhân, dọn tiến trình sót) cũng vậy.
+- Bản 2.0 chưa có bản dựng cho Windows (người dùng Windows dùng bản 1.0.1); mã riêng của Windows trong app chưa từng được chạy thử.
 - Giai đoạn 2 (tạo hồ sơ hàng loạt, nhập danh sách proxy, kiểm tra proxy, múi giờ và ngôn ngữ theo proxy) đã xây dựng xong. Giai đoạn 3 (nhập và xuất cookie, thư viện extension gán theo nhóm hoặc theo hồ sơ) và giai đoạn 4 (API cục bộ, CLI, MCP) cũng đã xong.
 
 Việc tuân thủ điều khoản dịch vụ của từng nền tảng là trách nhiệm của người dùng.
