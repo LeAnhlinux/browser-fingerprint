@@ -1,0 +1,37 @@
+# Build bản Windows 2.x (bộ cài NSIS) và đính kèm thành artifact của lần chạy.
+name: windows-build
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust/windows-build]
+jobs:
+  build:
+    timeout-minutes: 60
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      # build.rs của bf-app cần packages/ui/dist và sidecar bf-<triple>
+      - run: pnpm --filter @bf/ui build
+      - run: bash rust/tools/prepare-sidecar.sh
+        shell: bash
+      - run: cargo test --manifest-path rust/Cargo.toml
+      - run: bash rust/tools/build-app.sh
+        shell: bash
+        env: { CI: "true" }
+      - name: Gom file và tính SHA-256
+        shell: bash
+        run: |
+          mkdir -p dist-win
+          cp rust/target/release/bundle/nsis/*.exe dist-win/
+          cd dist-win && sha256sum *.exe > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-nsis
+          path: dist-win/*
