@@ -233,6 +233,7 @@ async fn option_reader_forms() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn write_private_file_overwrites_with_0600() {
     use std::os::unix::fs::PermissionsExt;
@@ -245,6 +246,7 @@ fn write_private_file_overwrites_with_0600() {
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+#[cfg(unix)]
 #[test]
 fn write_private_file_new_leaves_no_temp() {
     use std::os::unix::fs::PermissionsExt;
