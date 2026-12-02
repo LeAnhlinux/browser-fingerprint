@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Đo RAM (tổng RSS) của app và các tiến trình WebKit mới sinh ra.
-# Dùng: measure-ram.sh <file chạy | gói .app | file .dmg>
+# Dùng: measure-ram.sh [--hidden] <file chạy | gói .app | file .dmg>
+# --hidden: đặt BF_START_HIDDEN=1 (không tạo cửa sổ, như sau khi người dùng đóng cửa sổ); khi đó không có tiến trình WebKit.
 set -euo pipefail
 # shellcheck source=app-path.sh
 source "$(dirname "${BASH_SOURCE[0]}")/app-path.sh"
+HIDDEN=0
+if [ "${1:-}" = "--hidden" ]; then HIDDEN=1; shift; fi
 APP_PID=""
 trap 'stop_app "$APP_PID"; detach_app' EXIT
 resolve_app "${1:?Cần đường dẫn app (file chạy, .app hoặc .dmg)}"
@@ -13,6 +16,7 @@ DIR="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/bf-ram.XXXXXX")" && pwd -P)"
 PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 BASE="http://127.0.0.1:$PORT/v1"
 export BF_DATA_DIR="$DIR" BF_API_PORT="$PORT"
+[ "$HIDDEN" = 1 ] && export BF_START_HIDDEN=1
 
 BEFORE="$(ps -axo pid= | tr -d ' ')"
 "$APP" >/dev/null 2>&1 &
@@ -55,5 +59,5 @@ printf '%-12s %5d MB\n' "TỔNG" "$TOTAL_MB"
 
 stop_app "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
-if [ "$WC_COUNT" -eq 0 ]; then echo "CẢNH BÁO: không thấy tiến trình WebContent nào, số đo không đáng tin" >&2; exit 1; fi
+if [ "$HIDDEN" = 0 ] && [ "$WC_COUNT" -eq 0 ]; then echo "CẢNH BÁO: không thấy tiến trình WebContent nào, số đo không đáng tin" >&2; exit 1; fi
 if [ "$TOTAL_MB" -le "$LIMIT_MB" ]; then echo "RAM OK"; else echo "RAM QUÁ"; exit 1; fi

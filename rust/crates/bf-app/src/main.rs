@@ -56,6 +56,11 @@ async fn start_api(state: &AppState) {
 }
 
 fn create_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    // Chỉ dành cho đo đạc: BF_START_HIDDEN=1 bỏ qua việc tạo cửa sổ (giống trạng thái sau khi người dùng đóng cửa sổ).
+    // Không bao giờ đặt khi dùng thật.
+    if env("BF_START_HIDDEN").as_deref() == Some("1") {
+        return Ok(());
+    }
     let title = app.config().product_name.clone().unwrap_or_else(|| "Browser Fingerprint".into());
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(title)
@@ -70,18 +75,8 @@ fn create_window(app: &tauri::AppHandle) -> tauri::Result<()> {
             own
         })
         .build()?;
-    // macOS: đóng cửa sổ không thoát app (như bản Electron); hồ sơ đang chạy vẫn chạy, bấm Dock để mở lại.
-    #[cfg(target_os = "macos")]
-    {
-        let w = window.clone();
-        window.on_window_event(move |e| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                api.prevent_close();
-                let _ = w.hide();
-            }
-        });
-    }
-    #[cfg(not(target_os = "macos"))]
+    // macOS: đóng cửa sổ thì huỷ luôn WebView (giải phóng các tiến trình WebKit); app và hồ sơ vẫn chạy,
+    // bấm Dock để dựng lại cửa sổ. Không còn prevent_close/hide.
     let _ = window;
     Ok(())
 }
@@ -178,6 +173,9 @@ async fn wait_for_signal() {
 }
 
 fn main() {
+    // Runtime async của Tauri: 2 luồng worker (mặc định = số lõi) để bớt RAM; sống suốt vòng đời tiến trình.
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(16).enable_all().build().expect("không dựng được tokio runtime");
+    tauri::async_runtime::set(runtime.handle().clone());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -194,6 +192,7 @@ fn main() {
             let handle = app.handle().clone();
             let variant = Variant::from_identifier(&app.config().identifier);
             // BF_DATA_DIR chỉ dành cho test và đo đạc: không bao giờ đặt khi dùng thật.
+            // BF_START_HIDDEN=1 (cũng chỉ để đo đạc, xem create_window): không tạo cửa sổ lúc khởi động.
             let data_dir = env("BF_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| variant.data_dir());
             // Không `block_on` ở đây: hộp thoại macOS cần vòng lặp sự kiện chính đang chạy.
             let init = tauri::async_runtime::spawn(init_app(handle.clone(), variant, data_dir));
@@ -213,6 +212,7 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("không dựng được app Tauri");
+    let _runtime = runtime;
 
     let mut quitting = false;
     app.run(move |handle, event| match event {
@@ -220,6 +220,11 @@ fn main() {
         RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
             // Lần thoát thứ hai không được cắt ngang việc dừng gọn đang chạy.
             api.prevent_exit();
+            // macOS: đóng cửa sổ cuối cùng cũng phát ExitRequested; app ở lại trong Dock, API và hồ sơ vẫn chạy.
+            // Cmd+Q / Dock Quit đi thẳng tới Exit nên không vướng nhánh này.
+            if cfg!(target_os = "macos") {
+                return;
+            }
             if !quitting {
                 quitting = true;
                 let h = handle.clone();
@@ -236,6 +241,9 @@ fn main() {
             if let Some(w) = handle.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.set_focus();
+            } else if handle.try_state::<AppState>().is_some() {
+                // Cửa sổ đã bị huỷ: dựng lại (giao diện tải lại từ đầu). Chưa khởi tạo xong thì init_app sẽ tự tạo.
+                let _ = create_window(handle);
             }
         }
         _ => {}

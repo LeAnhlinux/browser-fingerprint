@@ -29,3 +29,11 @@ sha2 = "0.10"
 subtle = "2"
 hex = "0.4"
 libc = "0.2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
+# Giữ unwind: main.rs bắt panic của init_app qua JoinHandle.
+panic = "unwind"
