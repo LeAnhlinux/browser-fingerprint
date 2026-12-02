@@ -1,0 +1,192 @@
+// Không bật cửa sổ console trên Windows bản phát hành.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod beta;
+mod commands;
+
+use bf_api::core_impl::CoreApi;
+use bf_api::server::{start_api_server, ApiServer, ApiServerOptions};
+use bf_api::token::{load_or_create_token, token_path};
+use bf_api::variant::Variant;
+use bf_core::facade::CoreOptions;
+use bf_core::secrets::OsCrypt;
+use bf_core::Core;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+pub struct AppState {
+    pub core: Arc<Core>,
+    pub variant: Variant,
+    pub data_dir: PathBuf,
+    pub api: Mutex<commands::ApiStatus>,
+    pub api_server: tokio::sync::Mutex<Option<ApiServer>>,
+}
+
+fn env(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+/// API cục bộ là phần thêm: hỏng thì app vẫn chạy và giao diện báo lý do.
+async fn start_api(state: &AppState) {
+    if env("BF_API").as_deref() == Some("0") {
+        return;
+    }
+    let port = match env("BF_API_PORT") {
+        None => Ok(state.variant.default_port()),
+        Some(raw) => raw.parse::<u16>().ok().filter(|p| *p >= 1).ok_or_else(|| "BF_API_PORT không hợp lệ".to_string()),
+    };
+    let mut st = commands::ApiStatus { enabled: true, running: false, port: *port.as_ref().unwrap_or(&state.variant.default_port()), error: None };
+    let result = async {
+        let port = port?;
+        let token = load_or_create_token(&token_path(&state.data_dir))?;
+        let on_error: Arc<dyn Fn(bf_api::server::ErrorInfo) + Send + Sync> = Arc::new(|info| eprintln!("[api] 500 {} {} {}", info.method, info.route, info.name));
+        start_api_server(ApiServerOptions { core: Arc::new(CoreApi(state.core.clone())), token, port: Some(port), on_error: Some(on_error) }).await
+    }
+    .await;
+    match result {
+        Ok(server) => {
+            st.running = true;
+            st.port = server.port;
+            *state.api_server.lock().await = Some(server);
+        }
+        Err(e) => st.error = Some(e),
+    }
+    *state.api.lock().unwrap_or_else(|e| e.into_inner()) = st;
+}
+
+fn create_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let title = app.config().product_name.clone().unwrap_or_else(|| "Browser Fingerprint".into());
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(1200.0, 780.0)
+        .min_inner_size(980.0, 620.0)
+        // Cửa sổ app không điều hướng ra ngoài; liên kết http(s) mở bằng trình duyệt hệ thống.
+        .on_navigation(|url| {
+            let own = matches!(url.scheme(), "tauri") || url.host_str() == Some("tauri.localhost") || (cfg!(debug_assertions) && url.host_str() == Some("localhost"));
+            if !own && matches!(url.scheme(), "http" | "https") {
+                let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+            }
+            own
+        })
+        .build()?;
+    // macOS: đóng cửa sổ không thoát app (như bản Electron); hồ sơ đang chạy vẫn chạy, bấm Dock để mở lại.
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        window.on_window_event(move |e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    Ok(())
+}
+
+/// Chạy ngoài luồng chính (trong tác vụ async), nên hộp thoại dùng `show` không chặn:
+/// luồng chính vẫn chạy vòng lặp sự kiện để vẽ hộp thoại, và app thoát khi người dùng bấm OK.
+fn fatal(app: &tauri::AppHandle, msg: String) {
+    let h = app.clone();
+    app.dialog().message(format!("Không khởi động được lõi ứng dụng: {msg}")).title("Không thể khởi động").kind(MessageDialogKind::Error).show(move |_| h.exit(1));
+}
+
+async fn init_app(handle: tauri::AppHandle, variant: Variant, data_dir: PathBuf) {
+    if variant == Variant::Beta {
+        beta::first_run(&handle, &data_dir).await;
+    }
+    if let Err(e) = std::fs::create_dir_all(&data_dir) {
+        return fatal(&handle, e.to_string());
+    }
+    // Bản chính tạo khoá Keychain khi cần. Bản beta không được tạo khoá của bản chính khi bản chính đã có
+    // (có db.sqlite); cài đặt chỉ có beta (chưa có dữ liệu bản chính) thì vẫn phải tự khởi động được.
+    let create = variant == Variant::Main || !Variant::Main.data_dir().join("db.sqlite").exists();
+    let secrets = match OsCrypt::for_app("Browser Fingerprint", &data_dir, create) {
+        Ok(s) => Arc::new(s),
+        Err(e) => return fatal(&handle, e.to_string()),
+    };
+    let mut opts = CoreOptions::new(data_dir.clone(), secrets);
+    opts.engines_dir = env("BF_ENGINES_DIR").map(PathBuf::from);
+    opts.lookup_url = env("BF_IP_LOOKUP_URL");
+    let core = match Core::new(opts) {
+        Ok(c) => c,
+        Err(e) => return fatal(&handle, e.to_string()),
+    };
+    core.init().await;
+    let state = AppState { core: core.clone(), variant, data_dir, api: Mutex::new(commands::ApiStatus::default_for(variant)), api_server: tokio::sync::Mutex::new(None) };
+    start_api(&state).await;
+    handle.manage(state);
+    // Mỗi thay đổi của lõi báo cho giao diện tải lại.
+    let mut rx = core.subscribe();
+    let h = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) = rx.recv().await {
+            let _ = h.emit("bf-change", ());
+        }
+    });
+    // Cửa sổ tạo sau khi đã `manage`, nên lệnh luôn thấy AppState.
+    let h = handle.clone();
+    if let Err(e) = handle.run_on_main_thread(move || {
+        if let Err(e) = create_window(&h) {
+            fatal(&h, e.to_string());
+        }
+    }) {
+        fatal(&handle, e.to_string());
+    }
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::bf_call,
+            commands::install_engine,
+            commands::add_extension,
+            commands::update_extension,
+            commands::export_cookies,
+            commands::api_status,
+            commands::reveal_api_token
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let variant = Variant::from_identifier(&app.config().identifier);
+            // BF_DATA_DIR chỉ dành cho test và đo đạc: không bao giờ đặt khi dùng thật.
+            let data_dir = env("BF_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| variant.data_dir());
+            // Không `block_on` ở đây: hộp thoại macOS cần vòng lặp sự kiện chính đang chạy.
+            tauri::async_runtime::spawn(init_app(handle, variant, data_dir));
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("không dựng được app Tauri");
+
+    let mut quitting = false;
+    app.run(move |handle, event| match event {
+        // Thoát: đóng API rồi dừng mọi hồ sơ, xong mới thoát thật (như before-quit của bản Electron).
+        RunEvent::ExitRequested { api, code, .. } if !quitting && code.is_none() => {
+            api.prevent_exit();
+            quitting = true;
+            let h = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(state) = h.try_state::<AppState>() {
+                    let server = state.api_server.lock().await.take();
+                    if let Some(server) = server {
+                        server.close().await;
+                    }
+                    state.core.shutdown().await;
+                }
+                h.exit(0);
+            });
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Some(w) = handle.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
+        _ => {}
+    });
+}

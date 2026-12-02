@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Cửa sổ chính chỉ dùng lõi Tauri; dialog và opener chỉ gọi từ phía Rust.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

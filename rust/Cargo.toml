@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bf-core", "crates/bf-api", "crates/bf-cli"]
+members = ["crates/bf-core", "crates/bf-api", "crates/bf-cli", "crates/bf-app"]
 
 [workspace.package]
 edition = "2021"

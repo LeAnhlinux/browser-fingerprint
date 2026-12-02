@@ -8,3 +8,4 @@ release/
 docs/superpowers/
 .superpowers/
 rust/target/
+rust/crates/bf-app/gen/
