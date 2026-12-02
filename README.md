@@ -8,7 +8,7 @@ Trình quản lý hồ sơ trình duyệt tách biệt (antidetect) dùng cá nh
 
 - Rust (rustup, toolchain stable)
 - Node >= 22.12 và pnpm 10 (chỉ cho giao diện React trong `packages/ui` và bộ test hộp đen `contract/`)
-- macOS chip Apple. Bản 2.0 chưa có bản dựng cho Windows; người dùng Windows tiếp tục dùng bản 1.0.1.
+- macOS chip Apple và Windows 10/11 64-bit (bản Windows chưa được thử trên máy thật).
 
 Từ bản 2.0, app là Rust + Tauri (`rust/`), giao diện React nằm ở `packages/ui`. Các gói Node `packages/core`, `packages/api`, `packages/app` của bản 1.x (Electron) đã bị gỡ.
 
@@ -33,6 +33,7 @@ CI=true pnpm app:build:beta   # bản beta: app riêng "Browser Fingerprint Beta
 - `CI=true` cần khi build trên máy cục bộ: không có nó, bước làm đẹp file dmg gọi Finder qua AppleScript và đứng chờ cấp quyền.
 - Bộ cài khoảng 9 MB, không chứa nhân trình duyệt: app tải nhân ở lần mở đầu tiên. Chỉ có bản cho chip Apple vì nhân macOS chỉ phát hành bản arm64.
 - App đã cài dùng thư mục dữ liệu `~/Library/Application Support/Browser Fingerprint`, cổng API 47800 và token của bản 1.x. Bản beta dùng thư mục `Browser Fingerprint Beta` và cổng 47801, không đụng tới dữ liệu chính.
+- Bộ cài Windows (`Browser Fingerprint_2.0.0_x64-setup.exe`, NSIS) build trên máy Windows bằng `bash rust/tools/build-app.sh`, hoặc chạy workflow `windows-build` trên GitHub Actions (lấy file ở mục Artifacts của lần chạy).
 - Bộ cài không có chữ ký số. Dmg bạn tự build trên máy mình mở được ngay; nếu chép sang máy khác, lần đầu bấm chuột phải vào app > Mở, hoặc vào Cài đặt hệ thống > Quyền riêng tư và bảo mật > Vẫn mở.
 - Lệnh `bf` và MCP server nằm ngay trong app: `/Applications/Browser Fingerprint.app/Contents/MacOS/bf` (xem mục "API cục bộ, CLI và MCP" bên dưới).
 - Đo thử bộ cài đã build: `bash rust/tools/smoke-app.sh <dmg|app>` (khởi động, gọi API, thoát) và `bash rust/tools/measure-ram.sh [--hidden] <dmg|app>` (đo RAM; `--hidden` đo khi cửa sổ đóng).
@@ -179,7 +180,7 @@ Giới hạn: lệnh gọi API CapMonster đi bằng IP thật của máy (khôn
 ## Giới hạn đã biết
 
 - Nhân là bản dựng của bên thứ ba, mã nguồn bản vá được công bố chậm khoảng một tháng. Không dùng các hồ sơ này cho ví tiền mã hoá giá trị cao.
-- Bản 2.0 chưa có bản dựng cho Windows (người dùng Windows dùng bản 1.0.1); mã riêng của Windows trong app chưa từng được chạy thử.
+- Bản Windows 2.0 được build và chạy test tự động trên GitHub Actions (`.github/workflows/windows-build.yml`) nhưng chưa được chạy thử trên máy Windows thật; nâng cấp từ 1.x có thể phải nhập lại mật khẩu proxy và key CapMonster.
 - Giai đoạn 2 (tạo hồ sơ hàng loạt, nhập danh sách proxy, kiểm tra proxy, múi giờ và ngôn ngữ theo proxy) đã xây dựng xong. Giai đoạn 3 (nhập và xuất cookie, thư viện extension gán theo nhóm hoặc theo hồ sơ) và giai đoạn 4 (API cục bộ, CLI, MCP) cũng đã xong.
 
 Việc tuân thủ điều khoản dịch vụ của từng nền tảng là trách nhiệm của người dùng.

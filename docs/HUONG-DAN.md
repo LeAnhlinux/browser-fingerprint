@@ -38,10 +38,10 @@ Browser Fingerprint quản lý nhiều **hồ sơ trình duyệt** tách biệt 
 - Nếu chép sang máy khác, lần đầu macOS sẽ chặn. Bấm chuột phải vào app > **Mở** > **Mở**, hoặc vào **Cài đặt hệ thống > Quyền riêng tư và bảo mật** và bấm **Vẫn mở**.
 - Đang dùng bản 1.x? Xem [mục 15](#15-nâng-cấp-từ-1x-lên-20): kéo đè lên app cũ, dữ liệu giữ nguyên.
 
-**Windows.** Bản 2.0 chưa có cho Windows. Người dùng Windows tiếp tục dùng bản **1.0.1** (`Browser-Fingerprint-1.0.1-x64-setup.exe`). Bộ cài cài cho tài khoản Windows hiện tại (không cần quyền quản trị) và tạo lối tắt ngoài màn hình.
+**Windows.** Chạy `Browser-Fingerprint-2.0.0-x64-setup.exe` (Windows 10/11 64-bit). Bộ cài cài cho tài khoản Windows hiện tại (không cần quyền quản trị) và tạo lối tắt. Đang dùng bản 1.x? Xem [mục 15](#15-nâng-cấp-từ-1x-lên-20) trước khi cài.
 
 - SmartScreen sẽ cảnh báo vì không có chữ ký số: bấm **Thông tin thêm** > **Vẫn chạy**.
-- Bản Windows (1.0.1) chưa được chạy thử trên máy Windows thật. Nếu gặp lỗi, ghi lại thông báo lỗi.
+- Bản Windows 2.0 đã qua test tự động trên Windows nhưng chưa được chạy thử trên máy Windows thật. Nếu gặp lỗi, ghi lại thông báo lỗi; bản 1.0.1 vẫn tải được nếu cần quay lại.
 
 **Lần mở đầu tiên**, app cần tải **nhân trình duyệt**: bản Chromium đã vá dấu vân tay, khoảng 140–190 MB. Bấm **Tải và cài nhân** và chờ thanh tiến trình chạy hết. File được tải từ GitHub và kiểm tra SHA-256 trước khi cài. Chỉ cần làm một lần.
 
@@ -146,7 +146,7 @@ Cột **Trạng thái** cho biết:
 | ● Đang chạy | Cửa sổ trình duyệt của hồ sơ đang mở. |
 | ● Đang chạy ẩn | Hồ sơ đang chạy không có cửa sổ, thường do app tạm mở để nhập hay xuất cookie, hoặc do một script chạy ẩn. |
 
-- Đóng cửa sổ cuối cùng của hồ sơ (hoặc tab cuối cùng) cũng là dừng hồ sơ, trên cả macOS lẫn Windows (bản 1.0.1). Trên macOS app mất khoảng 2 giây để nhận ra rồi tự dừng.
+- Đóng cửa sổ cuối cùng của hồ sơ (hoặc tab cuối cùng) cũng là dừng hồ sơ, trên cả macOS lẫn Windows. Trên macOS app mất khoảng 2 giây để nhận ra rồi tự dừng.
 - **Proxy chết thì hồ sơ không mở**, và app báo proxy nào không kết nối được. App không bao giờ tự chuyển sang kết nối trực tiếp, để IP thật của bạn không bị lộ.
 - **WebRTC hiện IP của proxy.** Lúc mở hồ sơ có proxy, app tra IP của proxy (qua chính proxy đó) rồi cho WebRTC báo đúng IP này, giống một trình duyệt Chrome thường đứng sau proxy. IP thật và IP mạng nội bộ không bao giờ lộ ra qua WebRTC. Nếu không tra được IP, app dùng IP của lần kiểm tra proxy gần nhất; không có cả hai thì WebRTC không báo IP nào. Với proxy xoay IP, WebRTC giữ IP của lúc mở hồ sơ.
 - **DNS đi qua proxy.** Tên miền bạn truy cập được proxy phân giải, máy bạn không tự hỏi DNS của nhà mạng.
@@ -283,7 +283,7 @@ Nhiều nền tảng cấm dùng nhiều tài khoản trong điều khoản dị
 Mọi thứ (danh sách hồ sơ, proxy, dữ liệu trình duyệt từng hồ sơ, extension, nhân) nằm trong:
 
 - **macOS:** `~/Library/Application Support/Browser Fingerprint`
-- **Windows (bản 1.0.1):** `%APPDATA%\Browser Fingerprint`
+- **Windows:** `%APPDATA%\Browser Fingerprint`
 
 Sao lưu: **thoát app** rồi chép cả thư mục này.
 
@@ -314,14 +314,14 @@ Hai bản dùng chung một thư mục dữ liệu và cổng 47800. Chỉ mở 
 Đúng thiết kế trên macOS: nút đỏ chỉ đóng cửa sổ, app, API và các hồ sơ đang chạy vẫn chạy nền. Bấm biểu tượng trên Dock để mở lại cửa sổ. Muốn tắt hẳn: **Cmd+Q**.
 
 **Tôi dùng Windows, có bản 2.0 không?**
-Chưa. Hãy dùng bản 1.0.1.
+Có, từ bản 2.0.0 (`Browser-Fingerprint-2.0.0-x64-setup.exe`). Bản này chưa được thử trên máy Windows thật: sao lưu dữ liệu trước khi nâng cấp, xem [mục 15](#15-nâng-cấp-từ-1x-lên-20).
 
 **Thanh bên ghi "API lỗi".**
 Thường do cổng 47800 đang bị chương trình khác dùng (ví dụ đang mở hai app). Trang Cài đặt ghi lý do cụ thể. App vẫn dùng bình thường, chỉ API không chạy.
 
 ## 15. Nâng cấp từ 1.x lên 2.0
 
-Bản 2.0 là app viết lại bằng Rust và Tauri (thay cho Electron của bản 1.x). Giao diện và chức năng giữ nguyên, nhưng nhẹ hơn nhiều: khi chưa mở hồ sơ nào và cửa sổ đã đóng, app chạy nền khoảng 70 MB RAM (bản 1.x khoảng 260–370 MB). Khi cửa sổ đang mở, app dùng khoảng 160 MB. Bộ cài khoảng 9 MB. Hiện chỉ có cho macOS chip Apple; Windows ở lại bản 1.0.1.
+Bản 2.0 là app viết lại bằng Rust và Tauri (thay cho Electron của bản 1.x). Giao diện và chức năng giữ nguyên, nhưng nhẹ hơn nhiều: khi chưa mở hồ sơ nào và cửa sổ đã đóng, app chạy nền khoảng 70 MB RAM (bản 1.x khoảng 260–370 MB). Khi cửa sổ đang mở, app dùng khoảng 160 MB. Bộ cài khoảng 9 MB. Có cho macOS chip Apple và Windows 64-bit.
 
 **Cách nâng cấp trên macOS.**
 1. Thoát bản 1.x (Cmd+Q).
@@ -342,4 +342,11 @@ claude mcp add browser-fingerprint -- "/Applications/Browser Fingerprint.app/Con
 
 **Về bản beta (2.0.0-beta.1).** Nếu bạn từng thử bản beta, nó là một app riêng tên **Browser Fingerprint Beta**, có dữ liệu riêng ở `~/Library/Application Support/Browser Fingerprint Beta` và cổng API **47801**. Bản beta không bao giờ ghi vào dữ liệu bản 1.x. Bạn có thể giữ nó hoặc xoá app và thư mục dữ liệu của nó. Khi chạy `bf` từ trong app beta, lệnh tự nhắm tới bản beta (cổng 47801 và token của nó), trừ khi bạn đặt `BF_API_PORT` hoặc `BF_API_TOKEN_FILE`.
 
-**Gặp lỗi?** Ghi lại thông báo lỗi và các bước đã làm. Muốn quay về bản 1.x, cài lại file dmg của bản 1.x; thư mục dữ liệu vẫn dùng chung.
+**Cách nâng cấp trên Windows** (bản Windows chưa được thử trên máy thật).
+1. **Sao lưu** thư mục `%APPDATA%\Browser Fingerprint` (dán đường dẫn này vào thanh địa chỉ của File Explorer, chép cả thư mục sang chỗ khác).
+2. Thoát bản 1.x, rồi gỡ nó trong **Settings > Apps**. Gỡ bản 1.x không xoá thư mục dữ liệu.
+3. Chạy `Browser-Fingerprint-2.0.0-x64-setup.exe`. SmartScreen cảnh báo thì bấm **Thông tin thêm** > **Vẫn chạy**.
+
+Bản 2.0 dùng cùng thư mục dữ liệu, cổng 47800 và token. Nếu nó không giải mã được dữ liệu cũ, mật khẩu proxy và key CapMonster phải nhập lại; hồ sơ, cookie và extension vẫn còn. Lệnh `bf.exe` nằm trong thư mục cài app (mặc định `%LOCALAPPDATA%\Browser Fingerprint`).
+
+**Gặp lỗi?** Ghi lại thông báo lỗi và các bước đã làm. Muốn quay về bản 1.x, cài lại bản 1.0.1 (dmg hoặc file .exe); thư mục dữ liệu vẫn dùng chung. Trên Windows, nếu dữ liệu đã hỏng thì chép lại bản sao lưu.
