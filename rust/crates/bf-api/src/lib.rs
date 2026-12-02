@@ -10,3 +10,5 @@ pub mod serve;
 pub mod client;
 pub mod cli;
 pub mod mcp;
+#[cfg(feature = "server")]
+pub mod ipc;
