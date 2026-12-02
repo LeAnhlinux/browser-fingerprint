@@ -12,11 +12,16 @@ fn valid(token: &str) -> bool {
 
 /// Thư mục dữ liệu mặc định của app theo hệ điều hành (trùng app.getPath('userData') của bản Electron).
 pub fn default_data_dir_for(os: &str, env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
+    data_dir_for(APP_DIR_NAME, os, env, home)
+}
+
+/// Như `default_data_dir_for` nhưng với tên thư mục của app (bản chính hoặc beta).
+pub fn data_dir_for(app_name: &str, os: &str, env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf {
     let non_empty = |k: &str| env(k).filter(|v| !v.is_empty());
     match os {
-        "macos" => home.join("Library").join("Application Support").join(APP_DIR_NAME),
-        "windows" => non_empty("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming")).join(APP_DIR_NAME),
-        _ => non_empty("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join(APP_DIR_NAME),
+        "macos" => home.join("Library").join("Application Support").join(app_name),
+        "windows" => non_empty("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming")).join(app_name),
+        _ => non_empty("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join(app_name),
     }
 }
 
@@ -25,8 +30,13 @@ fn home_dir() -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
 
+/// Thư mục dữ liệu của app có tên `app_name`, cùng quy tắc với `default_data_dir`.
+pub fn app_data_dir(app_name: &str) -> PathBuf {
+    data_dir_for(app_name, std::env::consts::OS, &|k| std::env::var(k).ok(), &home_dir())
+}
+
 pub fn default_data_dir() -> PathBuf {
-    default_data_dir_for(std::env::consts::OS, &|k| std::env::var(k).ok(), &home_dir())
+    app_data_dir(APP_DIR_NAME)
 }
 
 pub fn token_path(data_dir: &Path) -> PathBuf {

@@ -1,0 +1,136 @@
+//! Bản chính và bản beta của app: tên, cổng, thư mục dữ liệu, và việc chép dữ liệu bản chính sang beta ở lần chạy đầu.
+use crate::token::app_data_dir;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Main,
+    Beta,
+}
+
+impl Variant {
+    pub fn from_identifier(id: &str) -> Variant {
+        if id.ends_with(".beta") {
+            Variant::Beta
+        } else {
+            Variant::Main
+        }
+    }
+
+    pub fn app_name(self) -> &'static str {
+        match self {
+            Variant::Main => "Browser Fingerprint",
+            Variant::Beta => "Browser Fingerprint Beta",
+        }
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            Variant::Main => 47800,
+            Variant::Beta => 47801,
+        }
+    }
+
+    pub fn data_dir(self) -> PathBuf {
+        app_data_dir(self.app_name())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyReport {
+    pub files: u64,
+    pub bytes: u64,
+    pub engines_linked: bool,
+}
+
+/// Bản chính có đang lắng nghe trên cổng này không (thử kết nối TCP tới 127.0.0.1 trong 500 ms).
+pub async fn main_app_running(port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(("127.0.0.1", port))).await,
+        Ok(Ok(_))
+    )
+}
+
+struct Ctx<'a> {
+    src_root: &'a Path,
+    files: u64,
+    bytes: u64,
+    all_linked: bool,
+}
+
+fn err(ctx: &Ctx, path: &Path, e: &std::io::Error) -> String {
+    let rel = path.strip_prefix(ctx.src_root).unwrap_or(path);
+    format!("Không chép được {} ({:?})", rel.display(), e.kind())
+}
+
+/// Chép (hoặc liên kết cứng) đệ quy. Không đi theo symlink; không ghi vào nguồn.
+fn copy_tree(ctx: &mut Ctx, from: &Path, to: &Path, link: bool) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| err(ctx, from, &e))?;
+    let rd = fs::read_dir(from).map_err(|e| err(ctx, from, &e))?;
+    for entry in rd {
+        let entry = entry.map_err(|e| err(ctx, from, &e))?;
+        let (sp, dp) = (entry.path(), to.join(entry.file_name()));
+        let ft = entry.file_type().map_err(|e| err(ctx, &sp, &e))?;
+        if ft.is_symlink() {
+            continue;
+        } else if ft.is_dir() {
+            copy_tree(ctx, &sp, &dp, link)?;
+        } else if ft.is_file() {
+            copy_file(ctx, &sp, &dp, link)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(ctx: &mut Ctx, from: &Path, to: &Path, link: bool) -> Result<(), String> {
+    if link && fs::hard_link(from, to).is_ok() {
+        let len = fs::metadata(to).map_err(|e| err(ctx, from, &e))?.len();
+        ctx.files += 1;
+        ctx.bytes += len;
+        return Ok(());
+    }
+    if link {
+        ctx.all_linked = false;
+    }
+    let n = fs::copy(from, to).map_err(|e| err(ctx, from, &e))?;
+    ctx.files += 1;
+    ctx.bytes += n;
+    Ok(())
+}
+
+pub fn copy_from_main(main: &Path, beta: &Path) -> Result<CopyReport, String> {
+    if beta.join("db.sqlite").exists() {
+        return Err("Thư mục của bản beta đã có dữ liệu; không chép đè".into());
+    }
+    let mut ctx = Ctx { src_root: main, files: 0, bytes: 0, all_linked: true };
+    fs::create_dir_all(beta).map_err(|e| format!("Không tạo được thư mục của bản beta ({:?})", e.kind()))?;
+    for name in ["db.sqlite", "api-token", "Local State"] {
+        let sp = main.join(name);
+        if fs::symlink_metadata(&sp).map(|m| m.is_file()).unwrap_or(false) {
+            copy_file(&mut ctx, &sp, &beta.join(name), false)?;
+        }
+    }
+    for name in ["profiles", "extensions"] {
+        let sp = main.join(name);
+        if fs::symlink_metadata(&sp).map(|m| m.is_dir()).unwrap_or(false) {
+            copy_tree(&mut ctx, &sp, &beta.join(name), false)?;
+        }
+    }
+    let mut engines_linked = false;
+    let engines = main.join("engines");
+    if fs::symlink_metadata(&engines).map(|m| m.is_dir()).unwrap_or(false) {
+        copy_tree(&mut ctx, &engines, &beta.join("engines"), true)?;
+        engines_linked = ctx.all_linked;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let t = beta.join("api-token");
+        if t.exists() {
+            fs::set_permissions(&t, fs::Permissions::from_mode(0o600)).map_err(|e| format!("Không đặt được quyền cho api-token ({:?})", e.kind()))?;
+        }
+    }
+    Ok(CopyReport { files: ctx.files, bytes: ctx.bytes, engines_linked })
+}
