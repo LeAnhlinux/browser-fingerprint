@@ -56,13 +56,12 @@ async fn start_api(state: &AppState) {
 }
 
 fn create_window(app: &tauri::AppHandle) -> tauri::Result<()> {
-    // Chỉ dành cho đo đạc: BF_START_HIDDEN=1 bỏ qua việc tạo cửa sổ (giống trạng thái sau khi người dùng đóng cửa sổ).
-    // Không bao giờ đặt khi dùng thật.
-    if env("BF_START_HIDDEN").as_deref() == Some("1") {
+    // Reopen có thể chen vào giữa `manage` và lần tạo cửa sổ đã xếp hàng: cửa sổ có rồi thì thôi.
+    if app.get_webview_window("main").is_some() {
         return Ok(());
     }
     let title = app.config().product_name.clone().unwrap_or_else(|| "Browser Fingerprint".into());
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(title)
         .inner_size(1200.0, 780.0)
         .min_inner_size(980.0, 620.0)
@@ -77,7 +76,6 @@ fn create_window(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
     // macOS: đóng cửa sổ thì huỷ luôn WebView (giải phóng các tiến trình WebKit); app và hồ sơ vẫn chạy,
     // bấm Dock để dựng lại cửa sổ. Không còn prevent_close/hide.
-    let _ = window;
     Ok(())
 }
 
@@ -126,6 +124,11 @@ async fn init_app(handle: tauri::AppHandle, variant: Variant, data_dir: PathBuf)
     });
     // Cửa sổ tạo sau khi đã `manage`, nên lệnh luôn thấy AppState.
     let h = handle.clone();
+    // BF_START_HIDDEN=1 chỉ có tác dụng khi BF_DATA_DIR cũng được đặt (hợp đồng test/đo đạc): không tạo cửa sổ lúc khởi
+    // động, giống trạng thái sau khi người dùng đóng cửa sổ. Biến lạc trong môi trường dùng thật không thể ẩn cửa sổ.
+    if env("BF_START_HIDDEN").as_deref() == Some("1") && env("BF_DATA_DIR").is_some() {
+        return;
+    }
     if let Err(e) = handle.run_on_main_thread(move || {
         if let Err(e) = create_window(&h) {
             fatal(&h, e.to_string());
@@ -192,7 +195,7 @@ fn main() {
             let handle = app.handle().clone();
             let variant = Variant::from_identifier(&app.config().identifier);
             // BF_DATA_DIR chỉ dành cho test và đo đạc: không bao giờ đặt khi dùng thật.
-            // BF_START_HIDDEN=1 (cũng chỉ để đo đạc, xem create_window): không tạo cửa sổ lúc khởi động.
+            // BF_START_HIDDEN=1 (chỉ khi có BF_DATA_DIR, xem init_app): không tạo cửa sổ lúc khởi động.
             let data_dir = env("BF_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| variant.data_dir());
             // Không `block_on` ở đây: hộp thoại macOS cần vòng lặp sự kiện chính đang chạy.
             let init = tauri::async_runtime::spawn(init_app(handle.clone(), variant, data_dir));

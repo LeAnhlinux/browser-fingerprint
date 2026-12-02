@@ -59,5 +59,6 @@ printf '%-12s %5d MB\n' "TỔNG" "$TOTAL_MB"
 
 stop_app "$APP_PID"
 wait "$APP_PID" 2>/dev/null || true
+if [ "$HIDDEN" = 1 ] && [ "$WC_COUNT" -gt 0 ]; then echo "CẢNH BÁO: --hidden nhưng vẫn thấy WebContent, cửa sổ chưa bị bỏ qua" >&2; exit 1; fi
 if [ "$HIDDEN" = 0 ] && [ "$WC_COUNT" -eq 0 ]; then echo "CẢNH BÁO: không thấy tiến trình WebContent nào, số đo không đáng tin" >&2; exit 1; fi
 if [ "$TOTAL_MB" -le "$LIMIT_MB" ]; then echo "RAM OK"; else echo "RAM QUÁ"; exit 1; fi
