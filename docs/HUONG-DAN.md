@@ -26,6 +26,7 @@ Browser Fingerprint quản lý nhiều **hồ sơ trình duyệt** tách biệt 
 12. [Mẹo để không bị lộ](#12-mẹo-để-không-bị-lộ)
 13. [Dữ liệu nằm ở đâu, sao lưu thế nào](#13-dữ-liệu-nằm-ở-đâu-sao-lưu-thế-nào)
 14. [Câu hỏi thường gặp](#14-câu-hỏi-thường-gặp)
+15. [Bản beta 2.0 (viết lại bằng Rust)](#15-bản-beta-20-viết-lại-bằng-rust)
 
 ---
 
@@ -310,3 +311,30 @@ Hai bản dùng chung một thư mục dữ liệu. Chỉ mở một bản mỗi
 
 **Thanh bên ghi "API lỗi".**
 Thường do cổng 47800 đang bị chương trình khác dùng (ví dụ đang mở hai app). Trang Cài đặt ghi lý do cụ thể. App vẫn dùng bình thường, chỉ API không chạy.
+
+## 15. Bản beta 2.0 (viết lại bằng Rust)
+
+Bản 2.0 là app viết lại bằng Rust và Tauri, giao diện và chức năng như bản 1.x nhưng nhẹ hơn nhiều: khi chưa mở hồ sơ nào và cửa sổ đã đóng, app chạy nền khoảng 70 MB RAM (bản 1.x khoảng 260–370 MB). Khi cửa sổ đang mở, app dùng khoảng 160 MB. Bản beta hiện chỉ có cho macOS chip Apple.
+
+**Cài cạnh bản 1.x.** Bản beta là một app riêng tên **Browser Fingerprint Beta**, cài song song với bản 1.x:
+- dữ liệu riêng ở `~/Library/Application Support/Browser Fingerprint Beta`;
+- API cục bộ ở cổng **47801** (bản 1.x dùng 47800);
+- không bao giờ ghi vào thư mục dữ liệu của bản 1.x.
+
+**Lần mở đầu tiên.**
+- Nếu máy có dữ liệu của bản 1.x, app hỏi có chép hồ sơ, proxy, extension và cookie sang bản beta không. Nếu bản 1.x đang mở, app nhắc thoát nó trước rồi mới chép. Nhân trình duyệt được dùng chung, không tốn thêm chỗ.
+- macOS hỏi quyền đọc khoá **"Browser Fingerprint Safe Storage"** trong Keychain (khoá giải mã mật khẩu proxy và key CapMonster của bản 1.x). Nhập mật khẩu máy và bấm **Luôn cho phép**.
+- App không có chữ ký số của Apple: lần đầu bấm chuột phải vào app > **Mở** > **Mở**.
+
+**Đóng cửa sổ không tắt app.** Bấm nút đỏ chỉ đóng cửa sổ; app, API và các hồ sơ đang chạy vẫn chạy nền. Bấm biểu tượng trên Dock để mở lại cửa sổ (giao diện tải lại). Muốn tắt hẳn: **Cmd+Q**, mọi hồ sơ sẽ được dừng gọn.
+
+**Lệnh `bf` và MCP.** Lệnh `bf` nằm sẵn trong app: `/Applications/Browser Fingerprint Beta.app/Contents/MacOS/bf`. Lệnh này mặc định nói chuyện với bản 1.x; để trỏ tới bản beta, đặt hai biến môi trường:
+
+```bash
+export BF_API_PORT=47801
+export BF_API_TOKEN_FILE="$HOME/Library/Application Support/Browser Fingerprint Beta/api-token"
+```
+
+Với trợ lý AI, cấu hình MCP dùng lệnh `bf mcp` (đường dẫn như trên) kèm hai biến môi trường này trong mục `env` của cấu hình.
+
+**Gặp lỗi?** Ghi lại thông báo lỗi và các bước đã làm. Có thể quay về bản 1.x bất cứ lúc nào: dữ liệu bản 1.x không bị bản beta thay đổi.
