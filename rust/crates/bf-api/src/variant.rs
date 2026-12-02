@@ -142,7 +142,16 @@ pub fn copy_from_main(main: &Path, beta: &Path) -> Result<CopyReport, String> {
     }
     let db = main.join("db.sqlite");
     if is_file(&db) {
-        copy_file(&mut ctx, &db, &beta.join("db.sqlite"), false)?;
+        // Chép vào tệp tạm rồi đổi tên: db chép dở không bao giờ để lại db.sqlite.
+        let tmp = beta.join("db.sqlite.tmp");
+        let _ = fs::remove_file(&tmp);
+        let r = copy_file(&mut ctx, &db, &tmp, false).and_then(|_| {
+            fs::rename(&tmp, beta.join("db.sqlite")).map_err(|e| format!("Không hoàn tất chép db.sqlite ({:?})", e.kind()))
+        });
+        if r.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        r?;
     }
     Ok(CopyReport { files: ctx.files, bytes: ctx.bytes, engines_linked })
 }

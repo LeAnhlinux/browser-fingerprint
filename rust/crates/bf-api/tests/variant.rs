@@ -59,7 +59,9 @@ fn copies_expected_items_and_hard_links_engines() {
     let t = tempfile::tempdir().unwrap();
     let (src, dst) = (t.path().join("main"), t.path().join("beta"));
     make_source(&src);
+    w(&dst, "db.sqlite.tmp", "stale");
     let r = copy_from_main(&src, &dst).unwrap();
+    assert!(!dst.join("db.sqlite.tmp").exists(), "db.sqlite.tmp must not remain");
     for rel in ["db.sqlite", "profiles/p1/Default/Cookies", "extensions/e1/manifest.json", "api-token", "Local State", "engines/148/marker"] {
         assert_eq!(fs::read(src.join(rel)).unwrap(), fs::read(dst.join(rel)).unwrap(), "{rel}");
     }

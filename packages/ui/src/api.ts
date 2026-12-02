@@ -32,7 +32,7 @@ function on<T>(event: string, cb: (payload: T) => void): () => void {
   void listen<T>(event, (e) => cb(e.payload)).then((f) => {
     if (cancelled) f()
     else un = f
-  })
+  }).catch(() => {})
   return () => {
     cancelled = true
     un?.()

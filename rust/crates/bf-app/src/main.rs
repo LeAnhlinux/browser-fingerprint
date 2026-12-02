@@ -102,9 +102,10 @@ async fn init_app(handle: tauri::AppHandle, variant: Variant, data_dir: PathBuf)
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
         return fatal(&handle, e.to_string());
     }
-    // Bản chính tạo khoá Keychain khi cần. Bản beta không được tạo khoá của bản chính khi bản chính đã có
-    // (có db.sqlite); cài đặt chỉ có beta (chưa có dữ liệu bản chính) thì vẫn phải tự khởi động được.
-    let create = variant == Variant::Main || !Variant::Main.data_dir().join("db.sqlite").exists();
+    // Bản chính tạo khoá khi cần. Trên Windows khoá nằm trong `Local State` của chính thư mục dữ liệu của bản đang chạy
+    // nên bản beta tạo khoá không bao giờ đụng tới bản chính. Trên macOS khoá nằm ở Keychain dùng chung: bản beta không
+    // được tạo khoá khi bản chính đã có dữ liệu (db.sqlite); cài đặt chỉ có beta thì vẫn phải tự khởi động được.
+    let create = cfg!(windows) || variant == Variant::Main || !Variant::Main.data_dir().join("db.sqlite").exists();
     let secrets = match OsCrypt::for_app("Browser Fingerprint", &data_dir, create) {
         Ok(s) => Arc::new(s),
         Err(e) => return fatal(&handle, e.to_string()),
@@ -163,7 +164,11 @@ async fn wait_for_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
+        let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
+            // Không đăng ký được tín hiệu: vẫn phải để app chạy, không được coi là đã nhận tín hiệu thoát.
+            std::future::pending::<()>().await;
+            return;
+        };
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
     }
     #[cfg(not(unix))]
@@ -191,7 +196,14 @@ fn main() {
             // BF_DATA_DIR chỉ dành cho test và đo đạc: không bao giờ đặt khi dùng thật.
             let data_dir = env("BF_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| variant.data_dir());
             // Không `block_on` ở đây: hộp thoại macOS cần vòng lặp sự kiện chính đang chạy.
-            tauri::async_runtime::spawn(init_app(handle.clone(), variant, data_dir));
+            let init = tauri::async_runtime::spawn(init_app(handle.clone(), variant, data_dir));
+            // Panic trong init_app không được im lặng: báo lỗi và thoát khi người dùng bấm OK.
+            let h = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = init.await {
+                    fatal(&h, format!("khởi động bị lỗi nội bộ ({e})"));
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 wait_for_signal().await;
                 shutdown(&handle).await;

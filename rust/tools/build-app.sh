@@ -5,12 +5,8 @@ set -euo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TRIPLE="$(rustc -vV | sed -n 's/host: //p')"
-EXT=""
-case "$TRIPLE" in *windows*) EXT=".exe" ;; esac
 
-cargo build --release --manifest-path "$ROOT/rust/Cargo.toml" -p bf-cli
-mkdir -p "$ROOT/rust/crates/bf-app/binaries"
-cp "$ROOT/rust/target/release/bf$EXT" "$ROOT/rust/crates/bf-app/binaries/bf-$TRIPLE$EXT"
+"$ROOT/rust/tools/prepare-sidecar.sh" release
 
 cd "$ROOT/rust/crates/bf-app"
 if [ "${1:-}" = "beta" ]; then
