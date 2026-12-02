@@ -56,6 +56,7 @@ fn test_secrets_roundtrip() {
     assert!(s.decrypt("v10abc").unwrap_err().to_string().contains("Không giải mã được"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn real_binary_ready_info_and_sigterm() {
     let dir = tempfile::tempdir().unwrap();
