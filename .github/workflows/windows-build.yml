@@ -21,7 +21,7 @@ jobs:
       - run: pnpm --filter @bf/ui build
       - run: bash rust/tools/prepare-sidecar.sh
         shell: bash
-      - run: cargo test --manifest-path rust/Cargo.toml
+      - run: cargo test --no-fail-fast --manifest-path rust/Cargo.toml
       - run: bash rust/tools/build-app.sh
         shell: bash
         env: { CI: "true" }
