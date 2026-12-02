@@ -137,6 +137,39 @@ async fn init_app(handle: tauri::AppHandle, variant: Variant, data_dir: PathBuf)
     }
 }
 
+/// Cờ "đã dọn xong"; khoá giữ suốt lúc dọn nên người gọi thứ hai chờ rồi thấy cờ đã bật.
+static SHUTDOWN_DONE: tokio::sync::Mutex<bool> = tokio::sync::Mutex::const_new(false);
+
+/// Đường dọn duy nhất: đóng API, dừng mọi hồ sơ. An toàn khi gọi nhiều lần.
+async fn shutdown(h: &tauri::AppHandle) {
+    let mut done = SHUTDOWN_DONE.lock().await;
+    if *done {
+        return;
+    }
+    if let Some(state) = h.try_state::<AppState>() {
+        let server = state.api_server.lock().await.take();
+        if let Some(server) = server {
+            server.close().await;
+        }
+        state.core.shutdown().await;
+    }
+    *done = true;
+}
+
+/// SIGTERM/SIGINT (Unix) hoặc Ctrl-C (Windows): dọn gọn rồi thoát.
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else { return };
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -156,7 +189,12 @@ fn main() {
             // BF_DATA_DIR chỉ dành cho test và đo đạc: không bao giờ đặt khi dùng thật.
             let data_dir = env("BF_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| variant.data_dir());
             // Không `block_on` ở đây: hộp thoại macOS cần vòng lặp sự kiện chính đang chạy.
-            tauri::async_runtime::spawn(init_app(handle, variant, data_dir));
+            tauri::async_runtime::spawn(init_app(handle.clone(), variant, data_dir));
+            tauri::async_runtime::spawn(async move {
+                wait_for_signal().await;
+                shutdown(&handle).await;
+                handle.exit(0);
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -165,21 +203,20 @@ fn main() {
     let mut quitting = false;
     app.run(move |handle, event| match event {
         // Thoát: đóng API rồi dừng mọi hồ sơ, xong mới thoát thật (như before-quit của bản Electron).
-        RunEvent::ExitRequested { api, code, .. } if !quitting && code.is_none() => {
+        RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+            // Lần thoát thứ hai không được cắt ngang việc dừng gọn đang chạy.
             api.prevent_exit();
-            quitting = true;
-            let h = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(state) = h.try_state::<AppState>() {
-                    let server = state.api_server.lock().await.take();
-                    if let Some(server) = server {
-                        server.close().await;
-                    }
-                    state.core.shutdown().await;
-                }
-                h.exit(0);
-            });
+            if !quitting {
+                quitting = true;
+                let h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    shutdown(&h).await;
+                    h.exit(0);
+                });
+            }
         }
+        // macOS: Cmd+Q và Dock > Quit đi thẳng tới Exit mà không có ExitRequested; dọn nốt ở đây (không chạy lại nếu đã dọn).
+        RunEvent::Exit => tauri::async_runtime::block_on(shutdown(handle)),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
             if let Some(w) = handle.get_webview_window("main") {
