@@ -356,7 +356,7 @@ Bản 2.0 dùng cùng thư mục dữ liệu, cổng 47800 và token. Nếu nó 
 
 Ngoài app máy tính, Browser Fingerprint chạy được **không màn hình** trên VPS Linux: giao diện web, API `/v1` và CDP từ xa cho Playwright/Puppeteer. Mọi hồ sơ chạy headless trên server.
 
-**Trạng thái kiểm thử:** bản Linux được kiểm tự động trên Ubuntu 24.04 (máy chạy GitHub Actions), gồm cài bằng `install.sh`, mở hồ sơ bằng nhân thật và bộ test Playwright. Chưa được chạy thử trên một VPS thật. Debian 12 và Ubuntu 22.04 là mục tiêu hỗ trợ nhưng chưa được kiểm.
+**Trạng thái kiểm thử:** bản Linux được kiểm tự động trên Ubuntu 24.04 (máy chạy GitHub Actions), gồm cài bằng `install.sh`, mở hồ sơ bằng nhân thật và bộ test Playwright. Đã chạy thử trên một VPS Ubuntu 24.04 thật: cài bằng `install.sh`, cài nhân, rồi điều khiển hồ sơ headless bằng Playwright từ máy khác qua SSH tunnel và proxy CDP. Đường HTTPS qua Caddy với tên miền thật chưa được thử. Debian 12 và Ubuntu 22.04 là mục tiêu hỗ trợ nhưng chưa được kiểm.
 
 ### Yêu cầu
 

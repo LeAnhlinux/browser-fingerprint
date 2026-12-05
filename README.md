@@ -9,7 +9,7 @@ Trình quản lý hồ sơ trình duyệt tách biệt (antidetect) dùng cá nh
 - Rust (rustup, toolchain stable)
 - Node >= 22.12 và pnpm 10 (chỉ cho giao diện React trong `packages/ui` và bộ test hộp đen `contract/`)
 - macOS chip Apple và Windows 10/11 64-bit (bản Windows chưa được thử trên máy thật).
-- Linux x64 (server headless, xem [hướng dẫn](docs/HUONG-DAN.md#16-chạy-trên-server-linux)). Kiểm tự động trên Ubuntu 24.04 (GitHub Actions), chưa thử trên VPS thật.
+- Linux x64 (server headless, xem [hướng dẫn](docs/HUONG-DAN.md#16-chạy-trên-server-linux)). Kiểm tự động trên Ubuntu 24.04 (GitHub Actions) và đã chạy thử trên một VPS Ubuntu 24.04 thật (qua SSH tunnel); đường Caddy/tên miền chưa thử thật.
 
 Từ bản 2.0, app là Rust + Tauri (`rust/`), giao diện React nằm ở `packages/ui`. Các gói Node `packages/core`, `packages/api`, `packages/app` của bản 1.x (Electron) đã bị gỡ.
 

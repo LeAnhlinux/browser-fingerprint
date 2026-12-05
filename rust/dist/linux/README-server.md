@@ -6,7 +6,7 @@ Chạy Browser Fingerprint không màn hình trên VPS: giao diện web, API `/v
 
 - Debian 12 hoặc Ubuntu 22.04+ (x86_64), có systemd, quyền root.
 - Từ 2 GB RAM. Đo trên CI: server rảnh khoảng 10 MB; 1 hồ sơ headless đang mở khoảng 850 MB (chủ yếu là Chromium).
-- Đã kiểm tự động trên Ubuntu 24.04 (GitHub Actions), chưa thử trên VPS thật. Debian 12 và Ubuntu 22.04 là mục tiêu hỗ trợ nhưng chưa được kiểm.
+- Đã kiểm tự động trên Ubuntu 24.04 (GitHub Actions) và chạy thử trên một VPS Ubuntu 24.04 thật qua SSH tunnel; đường Caddy/tên miền chưa thử thật. Debian 12 và Ubuntu 22.04 là mục tiêu hỗ trợ nhưng chưa được kiểm.
 - Nếu dùng tên miền: bản ghi A trỏ về IP của VPS.
 
 ## Cài đặt
