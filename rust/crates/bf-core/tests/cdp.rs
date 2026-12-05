@@ -43,7 +43,8 @@ async fn lost_connection_fails_pending_calls() {
 
 #[tokio::test]
 async fn cannot_open_rejects_even_when_hanging() {
-    let e = CdpSession::open("ws://127.0.0.1:9/x", Duration::from_secs(2)).await.unwrap_err();
+    // Windows thử lại SYN khoảng 2 giây khi cổng bị từ chối: chừa thời hạn rộng hơn.
+    let e = CdpSession::open("ws://127.0.0.1:9/x", Duration::from_secs(5)).await.unwrap_err();
     assert_eq!(e.message, "Không kết nối được CDP");
     // Máy chủ nhận TCP mà không bắt tay WebSocket: phải hết giờ.
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

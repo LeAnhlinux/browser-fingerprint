@@ -55,7 +55,8 @@ impl ServerConfig {
     }
 }
 
-#[cfg(test)]
+// Đường dẫn trong test là kiểu Unix; `bf server` chỉ chạy trên Linux.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     fn no_env(_: &str) -> Option<String> {
