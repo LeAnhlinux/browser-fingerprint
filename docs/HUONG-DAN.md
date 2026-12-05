@@ -27,6 +27,7 @@ Browser Fingerprint quản lý nhiều **hồ sơ trình duyệt** tách biệt 
 13. [Dữ liệu nằm ở đâu, sao lưu thế nào](#13-dữ-liệu-nằm-ở-đâu-sao-lưu-thế-nào)
 14. [Câu hỏi thường gặp](#14-câu-hỏi-thường-gặp)
 15. [Nâng cấp từ 1.x lên 2.0](#15-nâng-cấp-từ-1x-lên-20)
+16. [Chạy trên server Linux](#16-chạy-trên-server-linux)
 
 ---
 
@@ -350,3 +351,152 @@ claude mcp add browser-fingerprint -- "/Applications/Browser Fingerprint.app/Con
 Bản 2.0 dùng cùng thư mục dữ liệu, cổng 47800 và token. Nếu nó không giải mã được dữ liệu cũ, mật khẩu proxy và key CapMonster phải nhập lại; hồ sơ, cookie và extension vẫn còn. Lệnh `bf.exe` nằm trong thư mục cài app (mặc định `%LOCALAPPDATA%\Browser Fingerprint`).
 
 **Gặp lỗi?** Ghi lại thông báo lỗi và các bước đã làm. Muốn quay về bản 1.x, cài lại bản 1.0.1 (dmg hoặc file .exe); thư mục dữ liệu vẫn dùng chung. Trên Windows, nếu dữ liệu đã hỏng thì chép lại bản sao lưu.
+
+## 16. Chạy trên server Linux
+
+Ngoài app máy tính, Browser Fingerprint chạy được **không màn hình** trên VPS Linux: giao diện web, API `/v1` và CDP từ xa cho Playwright/Puppeteer. Mọi hồ sơ chạy headless trên server.
+
+**Trạng thái kiểm thử:** bản Linux được kiểm tự động trên Ubuntu 24.04 (máy chạy GitHub Actions), gồm cài bằng `install.sh`, mở hồ sơ bằng nhân thật và bộ test Playwright. Chưa được chạy thử trên một VPS thật. Debian 12 và Ubuntu 22.04 là mục tiêu hỗ trợ nhưng chưa được kiểm.
+
+### Yêu cầu
+
+- Debian 12 hoặc Ubuntu 22.04+ (x86_64), có systemd, quyền root.
+- Từ 2 GB RAM trở lên. Server rảnh chỉ khoảng 10 MB; mỗi hồ sơ headless đang mở thêm vài trăm MB (xem phần RAM bên dưới).
+- Một tên miền có bản ghi A trỏ về IP của VPS (nếu muốn có HTTPS). Không có tên miền thì dùng SSH tunnel.
+- Mở cổng **80** (Let's Encrypt cấp chứng chỉ) và **9443** (giao diện web và API qua HTTPS), cả ở firewall của VPS lẫn nhà cung cấp. Cổng 47800 chỉ nghe trên 127.0.0.1, không mở ra ngoài.
+
+### Cài đặt
+
+Gói `Browser-Fingerprint-<phiên bản>-linux-x64.tar.gz` sẽ có ở trang phát hành (Releases) khi bản Linux được công bố. Có thể tự build gói này (xem [README](../README.md), mục "Build trên Linux"). Hiện tại workflow `linux-server` trên GitHub Actions tạo gói ở mục Artifacts, tên `linux-x64`: đó là file **zip**, giải nén trước để ra file `.tar.gz` và `SHA256SUMS`. Rồi:
+
+```bash
+sha256sum -c SHA256SUMS      # phải báo OK
+tar -xzf Browser-Fingerprint-*-linux-x64.tar.gz
+sudo ./install.sh --domain bf.example.com
+```
+
+Script cài thư viện hệ thống và font, tạo user `bf`, dịch vụ systemd `bf-server`, Caddy (lấy chứng chỉ Let's Encrypt) và hỏi mật khẩu cho giao diện web. Tuỳ chọn khác:
+
+- `--port P`: cổng công khai thay cho 9443. `--port 443` được hỗ trợ: khi đó địa chỉ không có số cổng (`https://bf.example.com`) và chỉ cần mở cổng 80 và 443.
+- Caddy: script ghi site vào `/etc/caddy/bf-server.caddy` và thêm đúng một dòng `import /etc/caddy/bf-server.caddy` vào `/etc/caddy/Caddyfile` (không ghi đè phần còn lại; Caddyfile cũ được sao lưu thành `Caddyfile.bak-bf` trước lần sửa đầu). `--uninstall` gỡ cả hai.
+- Nếu mở hồ sơ báo "error while loading shared libraries" (hoặc cài nhân báo "Nhân trình duyệt không chạy được"), máy thiếu thư viện hệ thống: chạy lại `install.sh` để cài đủ.
+- `--skip-password`: bỏ qua bước đặt mật khẩu (đặt sau bằng `set-password`).
+- Không có `--domain`: không cài Caddy, server chỉ nghe `127.0.0.1:47800` (dùng SSH tunnel bên dưới).
+
+Trên Ubuntu 24.04+ (chặn user namespace cho user thường), script ghi thêm profile AppArmor `/etc/apparmor.d/bf-chrome` để sandbox của Chromium vẫn **bật** cho nhân của `bf`.
+
+### Đăng nhập web
+
+Mở `https://bf.example.com:9443` và nhập mật khẩu đã đặt lúc cài. Lần đầu vào, bấm cài nhân Chromium (tải khoảng 146 MB). Đổi hoặc đặt lại mật khẩu bằng lệnh `bf` ở mục tiếp theo (`set-password`).
+
+### Token API và lệnh bf
+
+Lệnh `bf` trên VPS phải chạy bằng user `bf` (user này sở hữu thư mục dữ liệu):
+
+```bash
+sudo -u bf bf server set-password       # đặt lại mật khẩu web
+sudo -u bf bf server token --show       # in token API
+# nếu đang là root: runuser -u bf -- bf server token --show
+```
+
+Không có `--show`, lệnh chỉ in đường dẫn file token (`/var/lib/browser-fingerprint/api-token`). Token dùng làm `Authorization: Bearer <token>` cho API `/v1`; giữ như mật khẩu.
+
+### SSH tunnel (không tên miền)
+
+Nếu không có tên miền, giữ cổng local là **47800**:
+
+```bash
+ssh -L 47800:127.0.0.1:47800 user@vps
+```
+
+Rồi mở `http://127.0.0.1:47800` trên máy bạn. Cổng local phải là 47800: server chỉ chấp nhận request có `Host` đúng với nó (trừ tên miền công khai đã cấu hình).
+
+### Playwright và Puppeteer từ xa
+
+Khi khởi động hồ sơ qua API (`POST /v1/profiles/<mã>/start`), kết quả có thêm `remoteCdpUrl` (khi đã cấu hình tên miền). Đó là địa chỉ `wss://` qua proxy CDP của server; kết nối kèm token:
+
+Lưu script dạng `.mjs` (ES module, dùng được `await` ở mức cao nhất):
+
+```js
+// chay.mjs  (BF_TOKEN: token API; ID: mã hồ sơ)
+import { chromium } from 'playwright-core';
+
+const base = 'https://bf.example.com:9443';
+const token = process.env.BF_TOKEN;
+const res = await fetch(`${base}/v1/profiles/${process.env.ID}/start`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+  body: '{}',
+});
+const { remoteCdpUrl } = await res.json();
+
+const browser = await chromium.connectOverCDP(remoteCdpUrl, {
+  headers: { Authorization: `Bearer ${token}` },
+});
+const context = browser.contexts()[0];   // chính là hồ sơ (cookie, vân tay)
+const page = await context.newPage();
+await page.goto('https://example.com');
+```
+
+
+Dùng `browser.contexts()[0]`. `browser.newContext()` tạo ngữ cảnh ẩn danh không có dữ liệu của hồ sơ. `browser.close()` chỉ ngắt kết nối; hồ sơ vẫn chạy cho tới khi bạn dừng nó bằng API hoặc giao diện. `cdpUrl` (`ws://127.0.0.1:<cổng Chromium>`) chỉ dùng được từ chính VPS. Qua SSH tunnel hoặc từ máy khác phải dùng `remoteCdpUrl` (proxy CDP).
+
+**Playwright đã kiểm** (playwright-core 1.65.2, `connectOverCDP`, cả hai đường: `cdpUrl` trực tiếp trên VPS và `remoteCdpUrl` qua proxy):
+
+| Tính năng | Kết quả | Ghi chú |
+|---|---|---|
+| `goto` + title, gõ + bấm | PASS | |
+| `evaluate`, User-Agent | PASS | User-Agent không có chữ "Headless" |
+| Chụp ảnh (`fullPage`), `pdf` | PASS | |
+| Đọc/ghi cookie (`context.addCookies/cookies`, `document.cookie`) | PASS | |
+| Chặn/giả request (`page.route`) | PASS | |
+| Tab mới (`target=_blank`, `context.newPage`) | PASS | |
+| `setInputFiles` (đường dẫn file hoặc buffer) | PASS | Playwright gửi nội dung file, chạy được cả khi script ở máy khác |
+| Tải file bằng `fetch` trong trang | PASS | Cách làm thay cho `saveAs` |
+| Múi giờ, ngôn ngữ của hồ sơ | PASS | `Intl` có thể báo bí danh `Asia/Saigon` cho `Asia/Ho_Chi_Minh` |
+| `download.saveAs()` / `download.path()` | GIỚI HẠN | Xem dưới |
+| `recordVideo`, `recordHar` | GIỚI HẠN | Chỉ đặt được khi tạo context mới, không đặt được trên context của hồ sơ (do cách `connectOverCDP` hoạt động, không riêng server này) |
+
+**Tải file.** Với `connectOverCDP`, Playwright bảo trình duyệt lưu file vào một thư mục phía máy chạy script; trình duyệt trên server không ghi vào đó được (khác máy, hoặc `/tmp` riêng của dịch vụ). Cách làm thay: đọc nội dung file ngay trong trang rồi tự ghi ra:
+
+```js
+import fs from 'node:fs/promises';
+
+const urlTaiVe = 'https://example.com/file.zip';
+const b64 = await page.evaluate(async (url) => {
+  const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  let s = '';
+  for (const c of buf) s += String.fromCharCode(c);
+  return btoa(s);
+}, urlTaiVe);
+await fs.writeFile('file.bin', Buffer.from(b64, 'base64'));
+```
+
+Hoặc `context.request.get(url)` (dùng chung cookie của hồ sơ) rồi `.body()`.
+
+### Vân tay và font trên Linux
+
+Hồ sơ mới mặc định theo hệ điều hành của máy chủ (Linux). Giả Windows hoặc macOS dễ lộ qua font: VPS chỉ có bộ font của Linux (Liberation, Noto), không có Arial, Segoe UI, SF… như máy thật. Nếu phải giả, hãy tự kiểm lại bằng browserleaks hoặc creepjs. Xem thêm mục [12](#12-mẹo-để-không-bị-lộ).
+
+### RAM
+
+Đo trên máy GitHub Actions (cộng RSS của `bf-server` và mọi tiến trình con): server rảnh khoảng **9,6 MB**; với **1 hồ sơ headless** đang mở khoảng **850 MB** (847 và 852 MB ở hai lần đo), phần lớn là các tiến trình của Chromium. Dự trù khoảng 1 GB cho mỗi hồ sơ chạy cùng lúc khi chọn cấu hình VPS. Đây là số đo trên CI, máy bạn có thể khác.
+
+### Sao lưu
+
+Toàn bộ dữ liệu (hồ sơ, `secret.key`, mật khẩu web, token, nhân) nằm ở `/var/lib/browser-fingerprint`. **Mất `secret.key` thì không giải mã được mật khẩu proxy đã lưu.** Dừng dịch vụ rồi chép thư mục:
+
+```bash
+sudo systemctl stop bf-server
+sudo tar -czf bf-backup.tar.gz -C /var/lib browser-fingerprint
+sudo systemctl start bf-server
+```
+
+File backup chứa khoá và token: giữ như mật khẩu. Cấu hình (`data_dir`, `port`, `public_host`) nằm ở `/etc/browser-fingerprint/server.toml`.
+
+### Gỡ cài đặt
+
+```bash
+sudo ./install.sh --uninstall            # giữ dữ liệu
+sudo ./install.sh --uninstall --purge    # xoá luôn dữ liệu, cấu hình và user bf
+```

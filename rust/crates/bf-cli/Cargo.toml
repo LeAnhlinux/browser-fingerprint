@@ -8,7 +8,19 @@ version.workspace = true
 name = "bf"
 path = "src/main.rs"
 
+[features]
+server = ["bf-api/server", "dep:bf-core", "dep:libc"]
+embed-ui = ["server", "dep:rust-embed"]
+
 [dependencies]
 bf-api = { path = "../bf-api", default-features = false }
 tokio.workspace = true
 async-trait.workspace = true
+bf-core = { path = "../bf-core", optional = true }
+rust-embed = { version = "8", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"

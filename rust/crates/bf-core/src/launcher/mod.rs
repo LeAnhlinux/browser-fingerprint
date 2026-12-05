@@ -169,6 +169,8 @@ pub struct LauncherConfig {
     pub kill_after: Duration,
     /// ZERO = tắt theo dõi cửa sổ.
     pub window_watch: Duration,
+    /// true: mọi hồ sơ chạy --headless=new (server Linux).
+    pub force_headless: bool,
 }
 
 impl LauncherConfig {
@@ -178,7 +180,21 @@ impl LauncherConfig {
             cdp_timeout: Duration::from_secs(20),
             kill_after: Duration::from_secs(5),
             window_watch: Duration::from_secs(1),
+            force_headless: false,
         }
+    }
+}
+
+/// Chromium từ chối chạy bằng root nếu còn sandbox. Service chạy user `bf` nên thường là false.
+fn running_as_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: geteuid không có tiền điều kiện.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
     }
 }
 
@@ -399,11 +415,15 @@ impl Launcher {
         let exe = self.engine.executable_path().ok_or_else(|| le("Chưa cài nhân trình duyệt"))?;
         let dir = self.cfg.profiles_dir.join(id);
         let screen = profile_screen(&profile);
+        let headless = opts.headless || self.cfg.force_headless;
         let mut args = vec![format!("--user-data-dir={}", dir.display())];
         args.extend(fingerprint_args(&profile));
         args.extend(screen_args(screen.as_ref()));
         args.extend(["--remote-debugging-port=0".to_string(), "--no-first-run".into(), "--no-default-browser-check".into()]);
-        if opts.headless {
+        if running_as_root() {
+            args.push("--no-sandbox".into());
+        }
+        if headless {
             args.push("--headless=new".into());
         }
         let ext_dirs = self.hooks.extension_dirs(id).await?;
@@ -456,7 +476,8 @@ impl Launcher {
             biased;
             code = wait_exit(&mut exit_wait) => {
                 let code = code.map_or("null".to_string(), |c| c.to_string());
-                return Err(le(format!("Nhân thoát ngay khi khởi động (mã {code})")));
+                let tail = process::take_stderr_tail_after_exit(pid).await;
+                return Err(le(process::with_stderr_tail(&format!("Nhân thoát ngay khi khởi động (mã {code})"), &tail)));
             }
             r = wait_for_cdp_file(&dir, self.cfg.cdp_timeout) => r.map_err(le)?,
         };
@@ -466,7 +487,7 @@ impl Launcher {
             cdp_port: port,
             cdp_url: format!("ws://127.0.0.1:{port}{path}"),
             started_at: now_ms(),
-            headless: opts.headless,
+            headless,
         };
         // Không có IP proxy thì không giả WebRTC: nhân vẫn chặn UDP nên trang không thấy IP nào, không lộ IP thật.
         let ip = match exit_ip {
@@ -495,7 +516,8 @@ impl Launcher {
         let version = self.engine.version().map_err(li)?;
         self.store.lock().mark_launched(id, &version).map_err(li)?;
         if exit.borrow().is_some() {
-            return Err(le("Nhân đã thoát trong lúc khởi động"));
+            let tail = process::take_stderr_tail_after_exit(pid).await;
+            return Err(le(process::with_stderr_tail("Nhân đã thoát trong lúc khởi động", &tail)));
         }
         // Từ đây không còn lỗi: giao tài nguyên cho tác vụ dọn dẹp.
         let keeper = held.keeper.take();

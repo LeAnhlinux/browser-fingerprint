@@ -60,6 +60,57 @@ async fn foreign_host_is_403_localhost_ok() {
     s.close().await;
 }
 
+// Host công khai (qua Caddy) được nhận, không phân biệt hoa thường; host khác vẫn bị 403.
+#[tokio::test]
+async fn public_host_is_accepted_and_others_still_rejected() {
+    let srv = start_with_public_host(FakeCore::new(), Some("bf.example.com:9443")).await;
+    let p = srv.port;
+    for host in ["bf.example.com:9443", "BF.EXAMPLE.COM:9443"] {
+        let r = http(p, "GET", "/v1/info", Req { headers: vec![hdr("host", host)], ..Default::default() }).await;
+        assert_eq!(r.status, 200, "{host}");
+    }
+    for host in ["evil.com:9443", "bf.example.com", "bf.example.com:9444"] {
+        let r = http(p, "GET", "/v1/info", Req { headers: vec![hdr("host", host)], ..Default::default() }).await;
+        assert_eq!((r.status, r.json), (403, json!({"error": "Host không hợp lệ"})), "{host}");
+    }
+    // Host công khai không bỏ qua kiểm tra Origin và token.
+    let r = http(p, "GET", "/v1/info", Req { headers: vec![hdr("host", "bf.example.com:9443"), hdr("origin", "https://bf.example.com:9443")], ..Default::default() }).await;
+    assert_eq!(r.status, 403);
+    let r = http(p, "GET", "/v1/info", Req { token: Some(None), headers: vec![hdr("host", "bf.example.com:9443")], ..Default::default() }).await;
+    assert_eq!(r.status, 401);
+    srv.close().await;
+    // Không cấu hình public_host thì host đó bị từ chối.
+    let srv = start(FakeCore::new()).await;
+    let r = http(srv.port, "GET", "/v1/info", Req { headers: vec![hdr("host", "bf.example.com:9443")], ..Default::default() }).await;
+    assert_eq!(r.status, 403);
+    srv.close().await;
+}
+
+// remoteCdpUrl chỉ xuất hiện trong phản hồi start khi có public_host.
+#[tokio::test]
+async fn start_returns_remote_cdp_url_only_with_public_host() {
+    let plain = start(FakeCore::new()).await;
+    http(plain.port, "POST", "/v1/profiles", post(json!({"name": "a"}))).await;
+    let r = http(plain.port, "POST", "/v1/profiles/p1/start", Req::default()).await;
+    assert_eq!(r.status, 200);
+    assert!(r.json.as_object().unwrap().get("remoteCdpUrl").is_none(), "{}", r.text);
+    plain.close().await;
+
+    let srv = start_with_public_host(FakeCore::new(), Some("bf.example.com:9443")).await;
+    http(srv.port, "POST", "/v1/profiles", post(json!({"name": "a"}))).await;
+    let r = http(srv.port, "POST", "/v1/profiles/p1/start", Req::default()).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json["remoteCdpUrl"], "wss://bf.example.com:9443/v1/profiles/p1/cdp");
+    assert_eq!(r.json["cdpUrl"], "ws://127.0.0.1:9333/devtools/browser/abc");
+    // Gọi lại (phiên đang chạy) cũng có remoteCdpUrl.
+    let again = http(srv.port, "POST", "/v1/profiles/p1/start", Req::default()).await;
+    assert_eq!(again.json["remoteCdpUrl"], "wss://bf.example.com:9443/v1/profiles/p1/cdp");
+    // Các route khác không bị thêm trường.
+    let g = http(srv.port, "GET", "/v1/profiles/p1", Req::default()).await;
+    assert!(g.json["run"].as_object().unwrap().get("remoteCdpUrl").is_none());
+    srv.close().await;
+}
+
 // 'request có Origin bị từ chối 403 kể cả khi token đúng, và không bao giờ có header CORS'
 #[tokio::test]
 async fn origin_is_403_and_no_cors() {
@@ -146,7 +197,7 @@ async fn busy_port_then_reusable() {
     let core = FakeCore::new();
     let s = start(core.clone()).await;
     let port = s.port;
-    let opts = |c: std::sync::Arc<FakeCore>| ApiServerOptions { core: c, token: token(), port: Some(port), on_error: None };
+    let opts = |c: std::sync::Arc<FakeCore>| ApiServerOptions { public_host: None, core: c, token: token(), port: Some(port), on_error: None };
     let err = start_api_server(opts(core.clone())).await.err().expect("phải lỗi");
     assert_eq!(err, format!("Cổng {port} đang được dùng bởi chương trình khác"));
     s.close().await;
@@ -260,7 +311,7 @@ async fn on_error_gets_name_and_route_only() {
     use std::sync::{Arc, Mutex};
     let seen: Arc<Mutex<Vec<ErrorInfo>>> = Arc::default();
     let sink = seen.clone();
-    let traced = start_api_server(ApiServerOptions { core: FakeCore::new(), token: token(), port: Some(0), on_error: Some(Arc::new(move |i| sink.lock().unwrap().push(i))) }).await.unwrap();
+    let traced = start_api_server(ApiServerOptions { public_host: None, core: FakeCore::new(), token: token(), port: Some(0), on_error: Some(Arc::new(move |i| sink.lock().unwrap().push(i))) }).await.unwrap();
     let p = traced.port;
     assert_eq!(http(p, "POST", "/v1/profiles", post(json!({"name": "boom"}))).await.status, 500);
     assert_eq!(http(p, "POST", "/v1/profiles", post(json!({"name": ""}))).await.status, 400);
@@ -312,7 +363,7 @@ async fn on_error_route_with_id_is_regexp_source() {
     }
     let seen: Arc<Mutex<Vec<ErrorInfo>>> = Arc::default();
     let sink = seen.clone();
-    let srv = start_api_server(ApiServerOptions { core: Arc::new(Boom), token: token(), port: Some(0), on_error: Some(Arc::new(move |i| sink.lock().unwrap().push(i))) }).await.unwrap();
+    let srv = start_api_server(ApiServerOptions { public_host: None, core: Arc::new(Boom), token: token(), port: Some(0), on_error: Some(Arc::new(move |i| sink.lock().unwrap().push(i))) }).await.unwrap();
     assert_eq!(http(srv.port, "GET", "/v1/profiles/abc", Req::default()).await.status, 500);
     assert_eq!(http(srv.port, "GET", "/v1/info", Req::default()).await.status, 500);
     let routes: Vec<String> = seen.lock().unwrap().iter().map(|i| i.route.clone()).collect();
@@ -324,7 +375,7 @@ async fn on_error_route_with_id_is_regexp_source() {
 #[tokio::test]
 async fn panicking_on_error_does_not_break_500() {
     use bf_api::server::{start_api_server, ApiServerOptions};
-    let bad = start_api_server(ApiServerOptions { core: FakeCore::new(), token: token(), port: Some(0), on_error: Some(std::sync::Arc::new(|_| panic!("log hỏng"))) }).await.unwrap();
+    let bad = start_api_server(ApiServerOptions { public_host: None, core: FakeCore::new(), token: token(), port: Some(0), on_error: Some(std::sync::Arc::new(|_| panic!("log hỏng"))) }).await.unwrap();
     let r = http(bad.port, "POST", "/v1/profiles", post(json!({"name": "boom"}))).await;
     assert_eq!((r.status, r.json), (500, json!({"error": "Lỗi nội bộ"})));
     bad.close().await;
@@ -476,7 +527,7 @@ async fn real_core_round_trip() {
     opts.engine = Some(Arc::new(NoEngine));
     let core = Core::new(opts).unwrap();
     core.init().await;
-    let srv = start_api_server(ApiServerOptions { core: Arc::new(CoreApi(core.clone())), token: token(), port: Some(0), on_error: None }).await.unwrap();
+    let srv = start_api_server(ApiServerOptions { public_host: None, core: Arc::new(CoreApi(core.clone())), token: token(), port: Some(0), on_error: None }).await.unwrap();
     let p = srv.port;
 
     let created = http(p, "POST", "/v1/profiles", post(json!({"name": "A"}))).await;
@@ -517,7 +568,7 @@ async fn whole_float_in_body_reaches_core_as_integer() {
 #[tokio::test]
 async fn incomplete_headers_are_disconnected_after_timeout() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let opts = bf_api::server::ApiServerOptions { core: FakeCore::new(), token: token(), port: Some(0), on_error: None };
+    let opts = bf_api::server::ApiServerOptions { public_host: None, core: FakeCore::new(), token: token(), port: Some(0), on_error: None };
     let s = bf_api::server::start_api_server_with_header_timeout(opts, std::time::Duration::from_millis(300)).await.unwrap();
     let mut c = tokio::net::TcpStream::connect(("127.0.0.1", s.port)).await.unwrap();
     c.write_all(b"GET /v1/info HTTP/1.1\r\nHost: 127.0.0.1\r\n").await.unwrap();

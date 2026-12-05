@@ -63,7 +63,7 @@ pub async fn serve(data_dir: &Path, port: u16, env: &dyn Fn(&str) -> Option<Stri
             return Err(e);
         }
     };
-    match start_api_server(ApiServerOptions { core: Arc::new(CoreApi(core.clone())), token, port: Some(port), on_error: None }).await {
+    match start_api_server(ApiServerOptions { public_host: None, core: Arc::new(CoreApi(core.clone())), token, port: Some(port), on_error: None }).await {
         Ok(server) => Ok(ServeHandle { port: server.port, server, core }),
         Err(e) => {
             core.shutdown().await;

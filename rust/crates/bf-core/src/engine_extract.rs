@@ -10,6 +10,7 @@ impl Extractor for SystemExtractor {
         match kind {
             ArchiveKind::Dmg => extract_dmg(archive, dest),
             ArchiveKind::Zip => extract_zip(archive, dest),
+            ArchiveKind::TarXz => extract_tar_xz(archive, dest),
         }
     }
 }
@@ -17,7 +18,10 @@ impl Extractor for SystemExtractor {
 fn run(cmd: &str, args: &[&std::ffi::OsStr]) -> Result<String, String> {
     let out = Command::new(cmd).args(args).output().map_err(|e| format!("{cmd}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{cmd} thất bại ({})", out.status));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+        let tail = lines[lines.len().saturating_sub(5)..].join(" | ");
+        return Err(if tail.is_empty() { format!("{cmd} thất bại ({})", out.status) } else { format!("{cmd} thất bại ({}): {tail}", out.status) });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -54,6 +58,12 @@ fn extract_zip(zip: &Path, dest: &Path) -> Result<PathBuf, String> {
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     archive.extract(dest).map_err(|e| e.to_string())?;
     find_file(dest, "chrome.exe").ok_or_else(|| "Không tìm thấy chrome.exe trong file zip".to_string())
+}
+
+/// Giải nén bằng tar hệ thống (GNU tar từ chối thành phần ".." và bỏ "/" đầu), rồi tìm file chạy `chrome`.
+fn extract_tar_xz(archive: &Path, dest: &Path) -> Result<PathBuf, String> {
+    run("tar", &["-xJf".as_ref(), archive.as_os_str(), "-C".as_ref(), dest.as_os_str(), "--no-same-owner".as_ref()])?;
+    find_file(dest, "chrome").ok_or_else(|| "Không tìm thấy chrome trong file tar.xz".to_string())
 }
 
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -105,6 +115,48 @@ mod tests {
             w.finish().unwrap();
         }
         assert_eq!(SystemExtractor.extract(&zpath, d.path(), ArchiveKind::Zip).unwrap_err(), "Không tìm thấy chrome.exe trong file zip");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tar_xz_extracts_and_finds_chrome() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src/ungoogled-chromium-x/");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("chrome"), b"#!/bin/sh\n").unwrap();
+        std::fs::write(src.join("chrome_sandbox"), b"x").unwrap();
+        let archive = d.path().join("a.tar.xz");
+        let ok = std::process::Command::new("tar").arg("-cJf").arg(&archive).arg("-C").arg(d.path().join("src")).arg("ungoogled-chromium-x").status();
+        if !ok.map(|s| s.success()).unwrap_or(false) {
+            eprintln!("bỏ qua: máy không có tar/xz");
+            return;
+        }
+        let dest = d.path().join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let exe = SystemExtractor.extract(&archive, &dest, ArchiveKind::TarXz).unwrap();
+        assert!(exe.ends_with("ungoogled-chromium-x/chrome"), "{}", exe.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_failure_includes_stderr_tail() {
+        let e = run("/bin/sh", &["-c".as_ref(), "echo 'loi cu the' >&2; exit 2".as_ref()]).unwrap_err();
+        assert!(e.contains("thất bại") && e.contains("loi cu the"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tar_xz_without_chrome_errors() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("src/x")).unwrap();
+        std::fs::write(d.path().join("src/x/readme"), b"x").unwrap();
+        let archive = d.path().join("a.tar.xz");
+        if !std::process::Command::new("tar").arg("-cJf").arg(&archive).arg("-C").arg(d.path().join("src")).arg("x").status().map(|s| s.success()).unwrap_or(false) {
+            return;
+        }
+        let dest = d.path().join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        assert_eq!(SystemExtractor.extract(&archive, &dest, ArchiveKind::TarXz).unwrap_err(), "Không tìm thấy chrome trong file tar.xz");
     }
 
     /// Thủ công: BF_TEST_ENGINE_DMG=/đường/dẫn/file.dmg cargo test -p bf-core -- --ignored dmg_real

@@ -3,6 +3,9 @@ use bf_api::cli::{run_cli, write_private_file, CliIo};
 use bf_api::client::client_from_env;
 use std::io::Write;
 
+#[cfg(all(feature = "server", unix))]
+mod server_cmd;
+
 struct StdIo;
 
 #[async_trait::async_trait]
@@ -24,9 +27,23 @@ impl CliIo for StdIo {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `bf server` cần runtime đa luồng và tự dựng runtime riêng; các lệnh còn lại giữ current_thread như cũ.
+    if argv.first().map(String::as_str) == Some("server") {
+        #[cfg(all(feature = "server", target_os = "linux"))]
+        std::process::exit(server_cmd::main(&argv[1..]));
+        #[cfg(not(all(feature = "server", target_os = "linux")))]
+        {
+            let _ = writeln!(std::io::stderr().lock(), "Lệnh server chỉ có trong bản Browser Fingerprint Server cho Linux");
+            std::process::exit(2);
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("không dựng được runtime");
+    rt.block_on(client_main(argv));
+}
+
+async fn client_main(argv: Vec<String>) {
     let env = |k: &str| std::env::var(k).ok();
     if argv.first().map(String::as_str) == Some("mcp") {
         std::process::exit(bf_api::mcp::main_stdio(&env).await);

@@ -26,9 +26,75 @@ pub struct SpawnedChild {
     pub exit: watch::Receiver<Option<Option<i32>>>,
 }
 
+/// Số byte stderr giữ lại tối đa cho mỗi nhân (chỉ giữ phần cuối).
+const STDERR_CAP: usize = 8 * 1024;
+/// Số dòng stderr cuối đưa vào thông báo lỗi.
+const STDERR_LINES: usize = 20;
+
+type StderrBuf = Arc<std::sync::Mutex<Vec<u8>>>;
+
+/// stderr của các nhân vừa chạy, theo pid. Bộ đệm có giới hạn; mục của nhân đã xong được dọn khi có lần chạy mới.
+fn stderr_registry() -> &'static std::sync::Mutex<std::collections::HashMap<u32, StderrBuf>> {
+    static R: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, StderrBuf>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// Như `take_stderr_tail` nhưng chờ một chút cho bộ đọc đọc nốt phần còn lại sau khi nhân thoát.
+pub async fn take_stderr_tail_after_exit(pid: u32) -> String {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    take_stderr_tail(pid)
+}
+
+/// Lấy tối đa ~20 dòng cuối stderr của nhân `pid` (rỗng nếu không có) và xóa mục đó.
+pub fn take_stderr_tail(pid: u32) -> String {
+    let buf = stderr_registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
+    let Some(buf) = buf else { return String::new() };
+    let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    tail_lines(&String::from_utf8_lossy(&bytes), STDERR_LINES)
+}
+
+fn tail_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Ghép thông báo lỗi với đuôi stderr; stderr báo thiếu thư viện thì thêm gợi ý chạy lại install.sh.
+pub fn with_stderr_tail(msg: &str, tail: &str) -> String {
+    if tail.is_empty() {
+        return msg.to_string();
+    }
+    let hint = if tail.contains("error while loading shared libraries") { " — chạy lại install.sh để cài thư viện" } else { "" };
+    format!("{msg}{hint}: {tail}")
+}
+
 pub fn spawn_engine(exe: &Path, args: &[String]) -> std::io::Result<SpawnedChild> {
-    let mut child = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(false).spawn()?;
+    let mut child = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(false).spawn()?;
     let pid = child.id().unwrap_or(0);
+    // Đọc stderr vào bộ đệm có giới hạn (không chặn nhân, không phình vô hạn).
+    let buf: StderrBuf = Arc::default();
+    if let Some(mut err) = child.stderr.take() {
+        let buf = buf.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut chunk = [0u8; 2048];
+            while let Ok(n) = err.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                let mut b = buf.lock().unwrap_or_else(|e| e.into_inner());
+                b.extend_from_slice(&chunk[..n]);
+                if b.len() > STDERR_CAP {
+                    let cut = b.len() - STDERR_CAP;
+                    b.drain(..cut);
+                }
+            }
+        });
+    }
+    if pid != 0 {
+        let mut reg = stderr_registry().lock().unwrap_or_else(|e| e.into_inner());
+        reg.retain(|_, v| Arc::strong_count(v) > 1);
+        reg.insert(pid, buf);
+    }
     let (exit_tx, exit_rx) = watch::channel(None);
     let (kill_tx, mut kill_rx) = mpsc::unbounded_channel::<()>();
     tokio::spawn(async move {
@@ -170,6 +236,28 @@ mod tests {
         assert_eq!(wait_for_cdp_file(d.path(), std::time::Duration::from_secs(2)).await.unwrap(), (9333, "/devtools/browser/abc".to_string()));
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(wait_for_cdp_file(empty.path(), std::time::Duration::from_millis(250)).await.unwrap_err(), "Nhân không mở cổng CDP kịp thời gian");
+    }
+
+    #[test]
+    fn with_stderr_tail_adds_hint_for_missing_libs() {
+        assert_eq!(with_stderr_tail("lỗi", ""), "lỗi");
+        assert_eq!(with_stderr_tail("lỗi", "boom"), "lỗi: boom");
+        let m = with_stderr_tail("lỗi", "chrome: error while loading shared libraries: libnss3.so");
+        assert!(m.contains("chạy lại install.sh để cài thư viện") && m.contains("libnss3.so"), "{m}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stderr_tail_is_captured_and_bounded() {
+        let script = "i=0; while [ $i -lt 100 ]; do echo \"dong $i\" >&2; i=$((i+1)); done; exit 1";
+        let c = spawn_engine(Path::new("/bin/sh"), &["-c".into(), script.into()]).unwrap();
+        let mut exit = c.exit.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async { loop { if exit.borrow().is_some() { break; } exit.changed().await.unwrap(); } }).await.unwrap();
+        let tail = take_stderr_tail_after_exit(c.pid).await;
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 20, "{tail}");
+        assert_eq!(lines[19], "dong 99");
+        assert_eq!(take_stderr_tail(c.pid), "");
     }
 
     #[cfg(unix)]

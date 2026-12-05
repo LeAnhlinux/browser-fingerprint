@@ -63,6 +63,8 @@ pub struct ApiServerOptions {
     pub port: Option<u16>,
     /// Gọi khi một request kết thúc bằng 500. Không bao giờ có thông báo lỗi, URL thật hay mã hồ sơ.
     pub on_error: Option<Arc<dyn Fn(ErrorInfo) + Send + Sync>>,
+    /// Host công khai (qua Caddy) được chấp nhận ngoài 127.0.0.1/localhost. None: chỉ cục bộ.
+    pub public_host: Option<String>,
 }
 
 /// Máy chủ đang chạy. Thả (drop) mà không gọi `close()` cũng dừng máy chủ: kênh dừng bị đóng nên vòng nhận kết nối thoát,
@@ -75,6 +77,11 @@ pub struct ApiServer {
 }
 
 impl ApiServer {
+    /// Dựng từ các phần đã có (dùng cho máy chủ web ghép chung bộ xử lý).
+    pub(crate) fn from_parts(port: u16, address: String, stop: tokio::sync::oneshot::Sender<()>, task: tokio::task::JoinHandle<()>) -> ApiServer {
+        ApiServer { port, address, stop, task }
+    }
+
     /// Ngừng nhận kết nối và đóng ngay mọi kết nối đang mở (như closeAllConnections của Node).
     pub async fn close(self) {
         let _ = self.stop.send(());
@@ -100,6 +107,25 @@ pub(crate) fn http_err(status: u16, m: impl Into<String>) -> Fail {
 /// So sánh thời gian hằng; băm trước để hai vế luôn cùng độ dài.
 fn same_token(given: &str, expected: &str) -> bool {
     Sha256::digest(given.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())).into()
+}
+
+/// Host của request có được nhận không: 127.0.0.1 / localhost kèm cổng, hoặc host công khai đã cấu hình (không phân biệt hoa thường).
+pub(crate) fn host_allowed(host: &str, port: u16, public_host: Option<&str>) -> bool {
+    let host = host.to_lowercase();
+    host == format!("{HOST}:{port}") || host == format!("localhost:{port}") || public_host.is_some_and(|p| same_public_authority(&host, &p.to_lowercase()))
+}
+
+/// Hai authority https coi là một nếu bằng nhau, hoặc chỉ khác hậu tố cổng mặc định ":443".
+pub(crate) fn same_public_authority(a: &str, b: &str) -> bool {
+    let strip = |x: &str| x.strip_suffix(":443").unwrap_or(x).to_string();
+    a == b || strip(a) == strip(b)
+}
+
+/// Header Authorization có đúng `Bearer <token>` không.
+pub(crate) fn bearer_ok(headers: &hyper::HeaderMap, token: &str) -> bool {
+    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let given = auth.strip_prefix("Bearer ").filter(|t| !t.is_empty() && !t.chars().any(char::is_whitespace));
+    given.is_some_and(|t| same_token(t, token))
 }
 
 fn to_http(f: &Fail) -> (u16, String) {
@@ -370,28 +396,31 @@ async fn read_json(req: Request<Incoming>) -> Result<Option<Value>, Fail> {
     serde_json::from_slice(&bytes).map(|v| Some(crate::jsnum::normalize(v))).map_err(|_| http_err(400, "JSON không hợp lệ"))
 }
 
-struct Shared {
-    core: Arc<dyn ApiCore>,
-    token: String,
-    port: u16,
-    on_error: Option<Arc<dyn Fn(ErrorInfo) + Send + Sync>>,
+pub(crate) struct Shared {
+    pub(crate) core: Arc<dyn ApiCore>,
+    pub(crate) token: String,
+    pub(crate) port: u16,
+    pub(crate) on_error: Option<Arc<dyn Fn(ErrorInfo) + Send + Sync>>,
+    pub(crate) public_host: Option<String>,
 }
 
-async fn handle(s: Arc<Shared>, req: Request<Incoming>) -> Response<Full<Bytes>> {
+pub(crate) fn shared(opts: ApiServerOptions, port: u16) -> Arc<Shared> {
+    Arc::new(Shared { core: opts.core, token: opts.token, port, on_error: opts.on_error, public_host: opts.public_host.map(|h| h.to_lowercase()) })
+}
+
+pub(crate) async fn handle(s: Arc<Shared>, req: Request<Incoming>) -> Response<Full<Bytes>> {
     let method = req.method().as_str().to_string();
     let mut route_name = "chưa khớp route".to_string();
     let result: Result<(u16, Value), Fail> = async {
         // Thứ tự là một phần của thiết kế: Host (chặn DNS rebinding), Origin (chặn trang web), rồi mới tới token.
-        let host = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
-        if host != format!("{HOST}:{}", s.port) && host != format!("localhost:{}", s.port) {
+        let host = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !host_allowed(host, s.port, s.public_host.as_deref()) {
             return Err(http_err(403, "Host không hợp lệ"));
         }
         if req.headers().contains_key("origin") {
             return Err(http_err(403, "Không nhận yêu cầu từ trang web"));
         }
-        let auth = req.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let given = auth.strip_prefix("Bearer ").filter(|t| !t.is_empty() && !t.chars().any(char::is_whitespace));
-        if !given.is_some_and(|t| same_token(t, &s.token)) {
+        if !bearer_ok(req.headers(), &s.token) {
             return Err(http_err(401, "Thiếu hoặc sai token"));
         }
         // Chuẩn hoá đường dẫn như new URL() của trình duyệt (gộp "..", ".").
@@ -410,7 +439,11 @@ async fn handle(s: Arc<Shared>, req: Request<Incoming>) -> Response<Full<Bytes>>
         let id = percent_encoding::percent_decode_str(&raw_id).decode_utf8().map_err(|_| http_err(400, "Mã không hợp lệ"))?.into_owned();
         let query = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
         let body = if method == "POST" || method == "PATCH" { read_json(req).await? } else { None };
-        let value = run_route(&s.core, route, Ctx { id, query, body }).await?;
+        let mut value = run_route(&s.core, route, Ctx { id: id.clone(), query, body }).await?;
+        if let (Some(public), "POST", "profiles/{id}/start", Value::Object(o)) = (&s.public_host, route.method, route.pattern, &mut value) {
+            let id = percent_encoding::utf8_percent_encode(&id, percent_encoding::NON_ALPHANUMERIC);
+            o.insert("remoteCdpUrl".into(), json!(format!("wss://{public}/v1/profiles/{id}/cdp")));
+        }
         Ok((route.status, value))
     }
     .await;
@@ -431,7 +464,7 @@ async fn handle(s: Arc<Shared>, req: Request<Incoming>) -> Response<Full<Bytes>>
 }
 
 /// decodeURIComponent của JS báo lỗi khi "%" không có đúng hai chữ số hex theo sau.
-fn valid_percent(s: &str) -> bool {
+pub(crate) fn valid_percent(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -466,7 +499,7 @@ pub async fn start_api_server_with_header_timeout(opts: ApiServerOptions, header
         }
     })?;
     let addr = listener.local_addr().map_err(|_| "Không mở được cổng cho API".to_string())?;
-    let shared = Arc::new(Shared { core: opts.core, token: opts.token, port: addr.port(), on_error: opts.on_error });
+    let shared = shared(opts, addr.port());
     let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let mut conns = JoinSet::new();
@@ -498,4 +531,19 @@ pub async fn start_api_server_with_header_timeout(opts: ApiServerOptions, header
         while conns.join_next().await.is_some() {}
     });
     Ok(ApiServer { port: addr.port(), address: addr.ip().to_string(), stop: stop_tx, task })
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::host_allowed;
+
+    #[test]
+    fn host_443_tolerant() {
+        assert!(host_allowed("bf.example.com", 47800, Some("bf.example.com:443")));
+        assert!(host_allowed("bf.example.com:443", 47800, Some("bf.example.com")));
+        assert!(host_allowed("BF.example.com", 47800, Some("bf.example.com:443")));
+        assert!(!host_allowed("evil.com", 47800, Some("bf.example.com:443")));
+        assert!(!host_allowed("bf.example.com:9443", 47800, Some("bf.example.com:443")));
+        assert!(host_allowed("bf.example.com:9443", 47800, Some("bf.example.com:9443")));
+    }
 }

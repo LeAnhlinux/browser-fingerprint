@@ -9,6 +9,7 @@ Trình quản lý hồ sơ trình duyệt tách biệt (antidetect) dùng cá nh
 - Rust (rustup, toolchain stable)
 - Node >= 22.12 và pnpm 10 (chỉ cho giao diện React trong `packages/ui` và bộ test hộp đen `contract/`)
 - macOS chip Apple và Windows 10/11 64-bit (bản Windows chưa được thử trên máy thật).
+- Linux x64 (server headless, xem [hướng dẫn](docs/HUONG-DAN.md#16-chạy-trên-server-linux)). Kiểm tự động trên Ubuntu 24.04 (GitHub Actions), chưa thử trên VPS thật.
 
 Từ bản 2.0, app là Rust + Tauri (`rust/`), giao diện React nằm ở `packages/ui`. Các gói Node `packages/core`, `packages/api`, `packages/app` của bản 1.x (Electron) đã bị gỡ.
 
@@ -37,6 +38,16 @@ CI=true pnpm app:build:beta   # bản beta: app riêng "Browser Fingerprint Beta
 - Bộ cài không có chữ ký số. Dmg bạn tự build trên máy mình mở được ngay; nếu chép sang máy khác, lần đầu bấm chuột phải vào app > Mở, hoặc vào Cài đặt hệ thống > Quyền riêng tư và bảo mật > Vẫn mở.
 - Lệnh `bf` và MCP server nằm ngay trong app: `/Applications/Browser Fingerprint.app/Contents/MacOS/bf` (xem mục "API cục bộ, CLI và MCP" bên dưới).
 - Đo thử bộ cài đã build: `bash rust/tools/smoke-app.sh <dmg|app>` (khởi động, gọi API, thoát) và `bash rust/tools/measure-ram.sh [--hidden] <dmg|app>` (đo RAM; `--hidden` đo khi cửa sổ đóng).
+
+## Build trên Linux (server headless)
+
+Chạy trên máy Linux x64, từ thư mục gốc của kho:
+
+```sh
+pnpm --filter @bf/ui build:web && (cd rust && cargo build --release -p bf-cli --features embed-ui)
+```
+
+Lệnh `bf server` (giao diện web, proxy CDP) chỉ biên dịch trên Linux với feature `server`; workflow `linux-server` (`.github/workflows/linux-server.yml`) build đúng cấu hình này, đóng gói `Browser-Fingerprint-<phiên bản>-linux-x64.tar.gz` cùng `install.sh` và đo thử trên Ubuntu 24.04. Cách cài và dùng: [hướng dẫn](docs/HUONG-DAN.md#16-chạy-trên-server-linux).
 
 ## Kiểm thử
 

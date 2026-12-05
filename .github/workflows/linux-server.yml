@@ -1,0 +1,87 @@
+# Kiểm thử, build, đóng gói và smoke test `bf server` (headless Linux) trên ubuntu-latest.
+name: linux-server
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, rust/linux-server]
+    paths: ['rust/**', 'packages/ui/**', 'e2e/**', '.github/workflows/linux-server.yml']
+jobs:
+  build-test:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bf/ui build:web
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust }
+      - name: Test (trừ bf-app, cần webkit2gtk)
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --exclude bf-app --no-fail-fast
+      - name: Test bf-cli server
+        run: cargo test --manifest-path rust/Cargo.toml -p bf-cli --features server --no-fail-fast
+      - name: Build bf (server + UI)
+        run: cargo build --manifest-path rust/Cargo.toml --release -p bf-cli --features embed-ui
+      - name: Package
+        run: |
+          V=$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)
+          mkdir -p out/pkg && cp rust/target/release/bf rust/dist/linux/install.sh rust/dist/linux/README-server.md out/pkg/
+          tar -C out/pkg -czf "out/Browser-Fingerprint-$V-linux-x64.tar.gz" .
+          (cd out && sha256sum *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-x64, path: "out/*.tar.gz\nout/SHA256SUMS", if-no-files-found: error }
+      - name: Smoke (install.sh)
+        run: |
+          sudo bash out/pkg/install.sh --skip-password
+          echo 'mat-khau-dai-du-12' | sudo -u bf bf server set-password
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:47800/ui/session && break; sleep 1; done
+          curl -fsS http://127.0.0.1:47800/ui/session | grep -q '"passwordSet":true'
+          curl -fsS http://127.0.0.1:47800/ | grep -qi '<div id="root"'
+          sudo stat -c '%a %U' /var/lib/browser-fingerprint/secret.key /var/lib/browser-fingerprint/api-token | grep -c '^600 bf$' | grep -q 2
+          sudo systemctl stop bf-server && sudo systemctl is-active bf-server | grep -q inactive
+      - name: RAM của dịch vụ (rảnh và với 1 hồ sơ headless)
+        run: |
+          sudo systemctl start bf-server
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:47800/ui/session >/dev/null && break; sleep 1; done
+          # Tổng RSS (MB) của tiến trình chính bf-server và toàn bộ con cháu của nó.
+          ram_mb() {
+            local pid; pid=$(systemctl show -p MainPID --value bf-server)
+            local all="$pid" frontier="$pid" kids
+            while [ -n "$frontier" ]; do
+              kids=$(for p in $frontier; do pgrep -P "$p" || true; done | tr '\n' ' ')
+              all="$all $kids"; frontier="$kids"
+            done
+            ps -o rss= -p "$(echo $all | tr ' ' ',')" | awk '{s+=$1} END {printf "%.1f", s/1024}'
+          }
+          sleep 3
+          echo "RAM bf-server rảnh: $(ram_mb) MB"
+          O='Origin: http://127.0.0.1:47800'
+          curl -fsS -c jar -H "$O" -H 'Content-Type: application/json' -d '{"password":"mat-khau-dai-du-12"}' http://127.0.0.1:47800/ui/login >/dev/null
+          curl -fsS -b jar -H "$O" --max-time 900 -X POST http://127.0.0.1:47800/ui/engine/install >/dev/null
+          TOKEN=$(sudo -u bf bf server token --show)
+          ID=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"ram"}' http://127.0.0.1:47800/v1/profiles | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+          curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:47800/v1/profiles/$ID/start" >/dev/null
+          sleep 10
+          echo "RAM bf-server với 1 hồ sơ headless: $(ram_mb) MB"
+          curl -fsS -H "Authorization: Bearer $TOKEN" -X POST "http://127.0.0.1:47800/v1/profiles/$ID/stop" >/dev/null
+          sudo systemctl stop bf-server
+      - name: Playwright e2e (direct cdpUrl và proxy CDP)
+        # Chạy trên dịch vụ có profile AppArmor của install.sh, engine đã được cài ở bước RAM.
+        run: |
+          sudo systemctl start bf-server
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:47800/ui/session >/dev/null && break; sleep 1; done
+          TOKEN=$(sudo -u bf bf server token --show)
+          (cd e2e/playwright && pnpm install --ignore-workspace --frozen-lockfile)
+          # Giới hạn của connectOverCDP: tệp tải về do trình duyệt (dịch vụ, user bf, PrivateTmp) ghi vào thư mục artifacts phía client
+          # nên d.saveAs không lấy được. Cách thay thế được kiểm riêng: 'download qua fetch (cách thay thế)'.
+          (cd e2e/playwright && BF_KNOWN_LIMITS='direct:download saveAs,proxy:download saveAs' BF_TOKEN="$TOKEN" node run.mjs)
+          sudo systemctl stop bf-server
+      - name: Cho phép user namespace (chỉ để test)
+        # Chỉ dành cho test engine thật: nhân nằm trong tempdir nên profile AppArmor của install.sh không khớp.
+        # Step RAM ở trên đã chạy qua dịch vụ với profile của install.sh.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Engine thật
+        run: BF_LINUX_REAL=1 cargo test --manifest-path rust/Cargo.toml -p bf-api --test linux_real -- --ignored --nocapture

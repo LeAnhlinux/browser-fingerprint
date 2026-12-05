@@ -481,3 +481,44 @@ pub fn write_private_file(path: &Path, data: &str) -> std::io::Result<()> {
     }
     result
 }
+
+/// Tên file gợi ý như bản Electron: mỗi chuỗi ký tự không phải chữ, số, . _ - thành một "_", tối đa 50 ký tự.
+pub fn safe_file_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_us = false;
+    for c in name.chars() {
+        if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            out.push(c);
+            last_us = false;
+        } else if !last_us {
+            out.push('_');
+            last_us = true;
+        }
+    }
+    let s: String = out.chars().take(50).collect();
+    if s.is_empty() {
+        "ho-so".into()
+    } else {
+        s
+    }
+}
+
+#[cfg(test)]
+mod safe_file_name_tests {
+    use super::safe_file_name;
+
+    #[test]
+    fn safe_name_collapses_runs() {
+        assert_eq!(safe_file_name("Hồ sơ #1 / test"), "Hồ_sơ_1_test");
+    }
+
+    #[test]
+    fn safe_name_empty_falls_back() {
+        assert_eq!(safe_file_name(""), "ho-so");
+    }
+
+    #[test]
+    fn safe_name_truncates_to_50() {
+        assert_eq!(safe_file_name(&"a".repeat(80)).chars().count(), 50);
+    }
+}

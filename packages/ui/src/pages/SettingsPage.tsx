@@ -1,7 +1,9 @@
 import type { CoreInfo } from '../types'
 import { IconFolderOpen } from '@tabler/icons-react'
+import { useEffect, useState } from 'react'
 import { api, type ApiStatus } from '../api'
 import { CapMonsterCard } from '../CapMonsterCard'
+import { IS_WEB } from '../transport'
 import { Banner } from '../ui'
 
 interface Props {
@@ -13,6 +15,52 @@ const PLATFORM: Record<CoreInfo['hostPlatform'], string> = {
   macos: 'macOS',
   windows: 'Windows',
   linux: 'Linux'
+}
+
+interface WebApiInfo {
+  port: number
+  publicUrl: string | null
+  tokenPath: string
+}
+
+function WebApiHelp(): React.JSX.Element | null {
+  const [web, setWeb] = useState<WebApiInfo | null>(null)
+  useEffect(() => {
+    api
+      .apiInfo()
+      .then(setWeb)
+      .catch(() => setWeb(null))
+  }, [])
+  if (!web) return null
+  const base = web.publicUrl ?? `http://127.0.0.1:${web.port}`
+  const wsBase = base.replace(/^http/, 'ws')
+  return (
+    <>
+      <dl className="kv" style={{ marginBottom: 14 }}>
+        <dt>File token</dt>
+        <dd className="mono">{web.tokenPath}</dd>
+        <dt>Xem token</dt>
+        <dd className="mono">sudo -u bf bf server token --show</dd>
+        {web.publicUrl && (
+          <>
+            <dt>URL công khai</dt>
+            <dd className="mono">{web.publicUrl}</dd>
+          </>
+        )}
+      </dl>
+      <p className="faint" style={{ marginBottom: 8 }}>
+        Điều khiển hồ sơ từ xa bằng Playwright (thay remoteCdpUrl bằng trường remoteCdpUrl mà API
+        trả về khi khởi động hồ sơ, dạng {wsBase}/v1/profiles/&lt;id&gt;/cdp):
+      </p>
+      <pre className="mono" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>
+        {`const browser = await chromium.connectOverCDP(remoteCdpUrl, {\n  headers: { Authorization: 'Bearer <token>' }\n})`}
+      </pre>
+      <p className="faint" style={{ marginTop: 12 }}>
+        File token tương đương mật khẩu: ai đọc được nó là điều khiển được mọi hồ sơ và lấy được
+        cookie.
+      </p>
+    </>
+  )
 }
 
 export function SettingsPage({ info, apiInfo }: Props): React.JSX.Element {
@@ -64,7 +112,8 @@ export function SettingsPage({ info, apiInfo }: Props): React.JSX.Element {
         {apiInfo && !apiInfo.enabled && (
           <Banner kind="info">API bị tắt vì app được mở với biến môi trường BF_API=0.</Banner>
         )}
-        {apiInfo?.running && (
+        {IS_WEB && apiInfo?.running && <WebApiHelp />}
+        {!IS_WEB && apiInfo?.running && (
           <>
             <dl className="kv" style={{ marginBottom: 14 }}>
               <dt>Địa chỉ</dt>

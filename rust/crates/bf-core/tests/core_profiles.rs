@@ -256,6 +256,17 @@ async fn get_profile_with_run_and_extension_ids() {
     assert_eq!(err(c.get_profile("không-có")), "Không tìm thấy hồ sơ");
 }
 
+// 'force_headless: launch không tuỳ chọn vẫn chạy --headless=new'
+#[tokio::test]
+async fn core_force_headless_option() {
+    let env = env_with(|o| o.force_headless = true).await;
+    let p = env.core.create_profile(&json!({ "name": "a" })).unwrap();
+    let run = env.core.launch(&p.id, None).await.unwrap();
+    assert!(run.headless);
+    assert!(env.launch.spawned.lock().unwrap()[0].contains(&"--headless=new".to_string()));
+    env.core.stop(&p.id).await;
+}
+
 // 'launch nhận tuỳ chọn headless và từ chối tuỳ chọn sai kiểu'
 #[tokio::test]
 async fn launch_options_checked() {

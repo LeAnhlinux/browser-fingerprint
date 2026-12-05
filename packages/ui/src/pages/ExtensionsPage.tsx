@@ -8,6 +8,7 @@ import {
 } from '@tabler/icons-react'
 import { useRef, useState } from 'react'
 import { api, cleanError } from '../api'
+import { IS_WEB } from '../transport'
 import { Banner } from '../ui'
 
 interface Props {
@@ -77,10 +78,12 @@ export function ExtensionsPage({ extensions, groups, groupExtensions }: Props): 
     <div className="page">
       <div className="page-head">
         <h1>Extension</h1>
-        <button className="btn" disabled={busy} onClick={() => void add('folder')}>
-          <IconFolderOpen size={15} />
-          Thêm từ thư mục…
-        </button>
+        {!IS_WEB && (
+          <button className="btn" disabled={busy} onClick={() => void add('folder')}>
+            <IconFolderOpen size={15} />
+            Thêm từ thư mục…
+          </button>
+        )}
         <button className="btn primary" disabled={busy} onClick={() => void add('file')}>
           <IconFileZip size={15} />
           Thêm file .crx/.zip…
@@ -138,15 +141,17 @@ export function ExtensionsPage({ extensions, groups, groupExtensions }: Props): 
                       <IconRefresh size={14} />
                       Cập nhật
                     </button>
-                    <button
-                      className="icon-btn"
-                      title="Cập nhật từ thư mục bản mới"
-                      aria-label={`Cập nhật ${ext.name} từ thư mục`}
-                      disabled={busy}
-                      onClick={() => void update(ext, 'folder')}
-                    >
-                      <IconFolderOpen size={16} />
-                    </button>
+                    {!IS_WEB && (
+                      <button
+                        className="icon-btn"
+                        title="Cập nhật từ thư mục bản mới"
+                        aria-label={`Cập nhật ${ext.name} từ thư mục`}
+                        disabled={busy}
+                        onClick={() => void update(ext, 'folder')}
+                      >
+                        <IconFolderOpen size={16} />
+                      </button>
+                    )}
                     <button
                       className="icon-btn danger"
                       title="Xoá"

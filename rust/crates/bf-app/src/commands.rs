@@ -75,33 +75,12 @@ pub async fn update_extension(app: AppHandle, state: State<'_, AppState>, id: Va
     Ok(bf_api::jsnum::normalize(serde_json::to_value(r).map_err(|e| e.to_string())?))
 }
 
-/// Tên file gợi ý như bản Electron: mỗi chuỗi ký tự không phải chữ, số, . _ - thành một "_", tối đa 50 ký tự.
-fn safe_name(name: &str) -> String {
-    let mut out = String::new();
-    let mut last_us = false;
-    for c in name.chars() {
-        if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') {
-            out.push(c);
-            last_us = false;
-        } else if !last_us {
-            out.push('_');
-            last_us = true;
-        }
-    }
-    let s: String = out.chars().take(50).collect();
-    if s.is_empty() {
-        "ho-so".into()
-    } else {
-        s
-    }
-}
-
 /// Cookie đi thẳng từ lõi ra file người dùng chọn, không qua giao diện. File luôn có quyền 600.
 #[tauri::command]
 pub async fn export_cookies(app: AppHandle, state: State<'_, AppState>, profile_id: Value) -> Result<Value, String> {
     let id = profile_id.as_str().unwrap_or("").to_string();
     let profile = state.core.get_profile(&id).map_err(|_| "Không tìm thấy hồ sơ".to_string())?;
-    let default_name = format!("cookies-{}.json", safe_name(&profile.profile.name));
+    let default_name = format!("cookies-{}.json", bf_api::cli::safe_file_name(&profile.profile.name));
     let a = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || a.dialog().file().set_title("Lưu cookie").set_file_name(&default_name).add_filter("JSON", &["json"]).blocking_save_file().and_then(|p| p.into_path().ok()))
         .await
@@ -122,24 +101,4 @@ pub fn api_status(state: State<'_, AppState>) -> ApiStatus {
 pub fn reveal_api_token(state: State<'_, AppState>) -> bool {
     let _ = tauri_plugin_opener::reveal_item_in_dir(bf_api::token::token_path(&state.data_dir));
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::safe_name;
-
-    #[test]
-    fn safe_name_collapses_runs() {
-        assert_eq!(safe_name("Hồ sơ #1 / test"), "Hồ_sơ_1_test");
-    }
-
-    #[test]
-    fn safe_name_empty_falls_back() {
-        assert_eq!(safe_name(""), "ho-so");
-    }
-
-    #[test]
-    fn safe_name_truncates_to_50() {
-        assert_eq!(safe_name(&"a".repeat(80)).chars().count(), 50);
-    }
 }

@@ -1,100 +1,11 @@
 //! Bộ chia lệnh `bf_call` trên Core thật (nhân giả, secrets `enc:`), thư mục tạm.
-use async_trait::async_trait;
 use bf_api::ipc::{dispatch, METHODS};
-use bf_core::facade::CoreOptions;
-use bf_core::launcher::process::SpawnedChild;
-use bf_core::launcher::{BridgeHandle, EngineInfo, KeeperHandle, LaunchHooks};
-use bf_core::page_keeper::PageSpec;
-use bf_core::proxy::Upstream;
-use bf_core::secrets::SecretBox;
 use bf_core::Core;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-struct Plain;
-impl SecretBox for Plain {
-    fn encrypt(&self, p: &str) -> bf_core::error::Result<String> {
-        Ok(format!("enc:{p}"))
-    }
-    fn decrypt(&self, c: &str) -> bf_core::error::Result<String> {
-        Ok(c.trim_start_matches("enc:").to_string())
-    }
-}
-
-struct Eng;
-impl EngineInfo for Eng {
-    fn executable_path(&self) -> Option<PathBuf> {
-        Some(PathBuf::from("/engine/chrome"))
-    }
-    fn version(&self) -> Result<String, String> {
-        Ok("1.2.3".into())
-    }
-}
-
-struct FakeBridge;
-#[async_trait]
-impl BridgeHandle for FakeBridge {
-    fn url(&self) -> String {
-        "http://127.0.0.1:9".into()
-    }
-    async fn close(self: Box<Self>) {}
-}
-struct NoKeeper;
-impl KeeperHandle for NoKeeper {
-    fn close(&self) {}
-}
-
-struct FakeLaunch;
-#[async_trait]
-impl LaunchHooks for FakeLaunch {
-    fn spawn(&self, _exe: &Path, args: &[String]) -> std::io::Result<SpawnedChild> {
-        let dir = args.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).unwrap().to_string();
-        std::fs::write(Path::new(&dir).join("DevToolsActivePort"), "9333\n/devtools/browser/abc\n")?;
-        let (tx, rx) = tokio::sync::watch::channel(None);
-        let tx = Arc::new(tx);
-        let (a, b) = (tx.clone(), tx);
-        Ok(SpawnedChild {
-            pid: 1,
-            terminate: Arc::new(move || {
-                a.send_replace(Some(Some(0)));
-            }),
-            kill: Arc::new(move || {
-                b.send_replace(Some(None));
-            }),
-            exit: rx,
-        })
-    }
-    async fn open_bridge(&self, _up: Upstream) -> std::io::Result<Box<dyn BridgeHandle>> {
-        Ok(Box::new(FakeBridge))
-    }
-    async fn check_reachable(&self, _h: &str, _p: u16) -> std::io::Result<()> {
-        Ok(())
-    }
-    async fn close_browser(&self, _u: &str) -> Result<(), String> {
-        Err("no cdp".into())
-    }
-    async fn pid_command(&self, _pid: u32) -> Option<String> {
-        None
-    }
-    fn kill_pid(&self, _pid: u32) {}
-    async fn count_pages(&self, _p: u16) -> Option<usize> {
-        None
-    }
-    async fn keep_pages(&self, _u: &str, _spec: PageSpec) -> Result<Box<dyn KeeperHandle>, String> {
-        Ok(Box::new(NoKeeper))
-    }
-}
-
-async fn env() -> (Arc<Core>, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut opts = CoreOptions::new(dir.path().to_path_buf(), Arc::new(Plain));
-    opts.engine = Some(Arc::new(Eng));
-    opts.launch_hooks = Some(Arc::new(FakeLaunch) as Arc<dyn LaunchHooks>);
-    let core = Core::new(opts).unwrap();
-    core.init().await;
-    (core, dir)
-}
+mod support;
+use support::realcore::real_core as env;
 
 async fn call(core: &Arc<Core>, m: &str, args: Value) -> Result<Value, String> {
     dispatch(core, m, args.as_array().unwrap().clone()).await

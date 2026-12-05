@@ -212,9 +212,17 @@ struct Env {
 }
 
 fn build(f: Fake, watch: Duration, kill_after: Duration, store: Arc<Store>, engine: Arc<dyn EngineInfo>) -> Env {
+    build_with(f, watch, kill_after, store, engine, |_| {})
+}
+
+fn build_with(f: Fake, watch: Duration, kill_after: Duration, store: Arc<Store>, engine: Arc<dyn EngineInfo>, tweak: impl FnOnce(&mut LauncherConfig)) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(f);
-    let cfg = LauncherConfig { profiles_dir: dir.path().to_path_buf(), cdp_timeout: Duration::from_millis(500), kill_after, window_watch: watch };
+    let mut cfg = LauncherConfig::new(dir.path().to_path_buf());
+    cfg.cdp_timeout = Duration::from_millis(500);
+    cfg.kill_after = kill_after;
+    cfg.window_watch = watch;
+    tweak(&mut cfg);
     let l = Launcher::new(store.clone(), engine, Arc::new(Plain), cfg, fake.clone());
     Env { l, store, fake, dir }
 }
@@ -599,6 +607,38 @@ async fn headless_flag_and_runinfo() {
     let again = env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
     assert!(!env.fake.calls.lock().unwrap()[1].1.contains(&"--headless=new".to_string()));
     assert!(!again.headless);
+}
+
+#[tokio::test]
+async fn force_headless_overrides_headful_request() {
+    let env = build_with(Fake::default(), Duration::ZERO, Duration::from_millis(500), Arc::new(Store::open_in_memory().unwrap()), Arc::new(Eng), |c| c.force_headless = true);
+    let p = profile(&env.store, named("a"));
+    let info = env.l.launch(&p.id, LaunchOptions { headless: false }).await.unwrap();
+    assert!(env.fake.calls.lock().unwrap()[0].1.contains(&"--headless=new".to_string()));
+    assert!(info.headless);
+}
+
+#[tokio::test]
+async fn force_headless_is_not_window_watched() {
+    // Trang đếm 0 cửa sổ: nếu bị theo dõi thì hồ sơ sẽ bị dừng.
+    let env = build_with(pages(&[Some(1), Some(0)]), Duration::from_millis(5), Duration::from_millis(500), Arc::new(Store::open_in_memory().unwrap()), Arc::new(Eng), |c| c.force_headless = true);
+    let p = profile(&env.store, named("a"));
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    tick(150).await;
+    assert!(env.fake.ports.lock().unwrap().is_empty());
+    assert!(env.l.status(&p.id).is_some());
+}
+
+#[tokio::test]
+async fn no_sandbox_only_when_root_on_linux() {
+    let env = setup(Fake::default(), Duration::ZERO);
+    let p = profile(&env.store, named("a"));
+    env.l.launch(&p.id, LaunchOptions::default()).await.unwrap();
+    let has = env.fake.calls.lock().unwrap()[0].1.contains(&"--no-sandbox".to_string());
+    #[cfg(target_os = "linux")]
+    assert_eq!(has, unsafe { libc::geteuid() } == 0);
+    #[cfg(not(target_os = "linux"))]
+    assert!(!has);
 }
 
 #[tokio::test]

@@ -1,0 +1,7 @@
+{
+  "name": "bf-e2e-playwright",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node run.mjs" },
+  "dependencies": { "playwright-core": "1.65.2" }
+}

@@ -41,7 +41,7 @@ async fn start_api(state: &AppState) {
         let port = port?;
         let token = load_or_create_token(&token_path(&state.data_dir))?;
         let on_error: Arc<dyn Fn(bf_api::server::ErrorInfo) + Send + Sync> = Arc::new(|info| eprintln!("[api] 500 {} {} {}", info.method, info.route, info.name));
-        start_api_server(ApiServerOptions { core: Arc::new(CoreApi(state.core.clone())), token, port: Some(port), on_error: Some(on_error) }).await
+        start_api_server(ApiServerOptions { public_host: None, core: Arc::new(CoreApi(state.core.clone())), token, port: Some(port), on_error: Some(on_error) }).await
     }
     .await;
     match result {

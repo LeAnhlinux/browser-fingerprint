@@ -92,6 +92,8 @@ pub struct CoreOptions {
     pub lookup_url: Option<String>,
     pub capmonster_base_url: Option<String>,
     pub capmonster_poll_ms: Option<u64>,
+    /// true: mọi hồ sơ chạy --headless=new (server Linux).
+    pub force_headless: bool,
 }
 
 impl CoreOptions {
@@ -107,6 +109,7 @@ impl CoreOptions {
             lookup_url: None,
             capmonster_base_url: None,
             capmonster_poll_ms: None,
+            force_headless: false,
         }
     }
 }
@@ -200,6 +203,7 @@ impl Core {
         });
         let mut cfg = opts.launcher_config.unwrap_or_else(|| LauncherConfig::new(profiles_dir.clone()));
         cfg.profiles_dir = profiles_dir.clone();
+        cfg.force_headless = cfg.force_headless || opts.force_headless;
         let launcher = Launcher::with_events(store.clone(), engine.clone(), opts.secrets, cfg, launch_hooks, events.clone());
         let mut capmonster = CapMonster::new(opts.capmonster_base_url);
         if let Some(ms) = opts.capmonster_poll_ms {

@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 //! Lõi giả và hàm gọi HTTP thô. Dịch từ packages/api/test/helpers.ts.
+pub mod realcore;
+
 use async_trait::async_trait;
 use bf_api::server::{start_api_server, ApiCore, ApiServer, ApiServerOptions, GroupQuery};
 use bf_core::error::CoreError;
@@ -186,7 +188,12 @@ impl ApiCore for FakeCore {
 
 /// Dựng máy chủ với token mặc định và cổng 0.
 pub async fn start(core: Arc<FakeCore>) -> ApiServer {
-    start_api_server(ApiServerOptions { core, token: token(), port: Some(0), on_error: None }).await.expect("start")
+    start_api_server(ApiServerOptions { public_host: None, core, token: token(), port: Some(0), on_error: None }).await.expect("start")
+}
+
+/// Như `start` nhưng có host công khai (qua Caddy) được chấp nhận.
+pub async fn start_with_public_host(core: Arc<FakeCore>, public_host: Option<&str>) -> ApiServer {
+    start_api_server(ApiServerOptions { public_host: public_host.map(str::to_string), core, token: token(), port: Some(0), on_error: None }).await.expect("start")
 }
 
 #[derive(Default)]

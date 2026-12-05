@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { IS_WEB, call, on, pickFile, webFetch, webPost, webRaw } from './transport'
 import type {
   BulkCreateInput,
   CoreInfo,
@@ -22,27 +22,10 @@ import type {
   CapMonsterStatus
 } from './types'
 
-const call = <T>(method: string, ...args: unknown[]): Promise<T> =>
-  invoke<T>('bf_call', { method, args })
-
-/** Đăng ký sự kiện, trả hàm huỷ đăng ký đồng bộ như bản Electron. */
-function on<T>(event: string, cb: (payload: T) => void): () => void {
-  let un: UnlistenFn | null = null
-  let cancelled = false
-  void listen<T>(event, (e) => cb(e.payload)).then((f) => {
-    if (cancelled) f()
-    else un = f
-  }).catch(() => {})
-  return () => {
-    cancelled = true
-    un?.()
-  }
-}
-
 export const bridge = {
-  onChange: (cb: () => void) => on<null>('bf-change', () => cb()),
+  onChange: (cb: () => void) => on<null>('change', () => cb()),
   onEngineProgress: (cb: (received: number, total: number) => void) =>
-    on<[number, number]>('bf-engine-progress', ([r, t]) => cb(r, t))
+    on<[number, number]>('engine-progress', ([r, t]) => cb(r, t))
 }
 
 export interface ApiStatus {
@@ -54,19 +37,57 @@ export interface ApiStatus {
 
 export const api = {
   info: () => call<CoreInfo>('info'),
-  installEngine: () => invoke<void>('install_engine'),
+  installEngine: () =>
+    IS_WEB ? webPost<void>('/ui/engine/install', {}) : invoke<void>('install_engine'),
   listProfiles: (filter: ProfileFilter = {}) => call<ProfileView[]>('listProfiles', filter),
   createProfile: (input: ProfileInput) => call<Profile>('createProfile', input),
   updateProfile: (id: string, patch: ProfileUpdate) => call<Profile>('updateProfile', id, patch),
   importCookies: (id: string, text: string) => call<CookieImportResult>('importCookies', id, text),
-  exportCookies: (id: string) =>
-    invoke<{ saved: boolean; count: number }>('export_cookies', { profileId: id }),
+  exportCookies: async (id: string) => {
+    if (!IS_WEB) return invoke<{ saved: boolean; count: number }>('export_cookies', { profileId: id })
+    const r = await webRaw(`/ui/profiles/${encodeURIComponent(id)}/cookies.json`)
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `Lỗi ${r.status}`)
+    const disp = r.headers.get('content-disposition') ?? ''
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(disp)?.[1]
+    let name = /filename="([^"]+)"/.exec(disp)?.[1] ?? 'cookies.json'
+    if (star) {
+      try {
+        name = decodeURIComponent(star)
+      } catch {
+        // giữ tên ASCII
+      }
+    }
+    const url = URL.createObjectURL(await r.blob())
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return { saved: true, count: Number(r.headers.get('x-cookie-count') ?? 0) }
+  },
   listExtensions: () => call<Extension[]>('listExtensions'),
-  addExtension: (kind: 'folder' | 'file') =>
-    invoke<Extension | null>('add_extension', { kind }),
+  addExtension: async (kind: 'folder' | 'file') => {
+    if (!IS_WEB) return invoke<Extension | null>('add_extension', { kind })
+    const f = await pickFile('.crx,.zip')
+    if (!f) return null
+    return webFetch<Extension>('/ui/extensions', {
+      method: 'POST',
+      headers: { 'x-file-name': encodeURIComponent(f.name) },
+      body: f
+    })
+  },
   deleteExtension: (id: string) => call<void>('deleteExtension', id),
-  updateExtension: (id: string, kind: 'folder' | 'file') =>
-    invoke<{ before: Extension; after: Extension } | null>('update_extension', { id, kind }),
+  updateExtension: async (id: string, kind: 'folder' | 'file') => {
+    if (!IS_WEB) {
+      return invoke<{ before: Extension; after: Extension } | null>('update_extension', { id, kind })
+    }
+    const f = await pickFile('.crx,.zip')
+    if (!f) return null
+    return webFetch<{ before: Extension; after: Extension }>(
+      `/ui/extensions/${encodeURIComponent(id)}`,
+      { method: 'PUT', headers: { 'x-file-name': encodeURIComponent(f.name) }, body: f }
+    )
+  },
   setProfileExtensions: (id: string, extensionIds: string[]) =>
     call<void>('setProfileExtensions', id, extensionIds),
   setGroupExtensions: (groupId: string, extensionIds: string[]) =>
@@ -94,8 +115,24 @@ export const api = {
   ) => call<number>('updateProfilesBulk', ids, patch),
   assignUnusedProxies: (ids: string[]) => call<number>('assignUnusedProxies', ids),
   applyProxyLocale: (ids: string[]) => call<LocaleApplyResult>('applyProxyLocale', ids),
-  apiStatus: () => invoke<ApiStatus>('api_status'),
-  revealApiToken: () => invoke<boolean>('reveal_api_token'),
+  apiStatus: () =>
+    IS_WEB
+      ? webFetch<{ port: number }>('/ui/api-info').then(
+          (i): ApiStatus => ({ enabled: true, running: true, port: i.port, error: null })
+        )
+      : invoke<ApiStatus>('api_status'),
+  revealApiToken: () => (IS_WEB ? Promise.resolve(false) : invoke<boolean>('reveal_api_token')),
+  webSession: () =>
+    IS_WEB
+      ? webFetch<{ loggedIn: boolean; passwordSet: boolean }>('/ui/session')
+      : Promise.reject(new Error('Chỉ có ở bản web')),
+  login: (password: string) =>
+    IS_WEB ? webPost<void>('/ui/login', { password }) : Promise.reject(new Error('Chỉ có ở bản web')),
+  logout: () => (IS_WEB ? webPost<void>('/ui/logout', {}) : Promise.reject(new Error('Chỉ có ở bản web'))),
+  apiInfo: () =>
+    IS_WEB
+      ? webFetch<{ port: number; publicUrl: string | null; tokenPath: string }>('/ui/api-info')
+      : Promise.reject(new Error('Chỉ có ở bản web')),
   capmonsterStatus: () => call<CapMonsterStatus>('capmonsterStatus'),
   setCapMonsterKey: (key: string | null) => call<void>('setCapMonsterKey', key),
   capmonsterBalance: () => call<number>('capmonsterBalance'),

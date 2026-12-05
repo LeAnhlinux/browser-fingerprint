@@ -1,5 +1,6 @@
 node_modules/
 dist/
+!rust/dist/
 out/
 .engines/
 *.tsbuildinfo
@@ -10,3 +11,5 @@ docs/superpowers/
 rust/target/
 rust/crates/bf-app/gen/
 rust/crates/bf-app/binaries/
+packages/ui/dist-web
+e2e/playwright/node_modules

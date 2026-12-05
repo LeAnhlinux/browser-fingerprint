@@ -7,7 +7,15 @@ pub mod server;
 #[cfg(feature = "server")]
 pub mod core_impl;
 #[cfg(feature = "server")]
+pub mod server_config;
+#[cfg(feature = "server")]
 pub mod serve;
+#[cfg(feature = "server")]
+pub mod webauth;
+#[cfg(feature = "server")]
+pub mod web;
+#[cfg(feature = "server")]
+pub mod cdp_proxy;
 pub mod client;
 pub mod cli;
 pub mod mcp;

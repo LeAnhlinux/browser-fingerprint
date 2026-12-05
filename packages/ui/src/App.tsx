@@ -8,9 +8,26 @@ import { ProxiesPage } from './pages/ProxiesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { Sidebar, type Page } from './Sidebar'
 import { api, bridge, cleanError, type ApiStatus } from './api'
+import { LoginScreen } from './LoginScreen'
+import { IS_WEB } from './transport'
 import { Banner } from './ui'
 
 export default function App(): React.JSX.Element {
+  const [authed, setAuthed] = useState(!IS_WEB)
+  const onLogin = useCallback(() => setAuthed(true), [])
+
+  useEffect(() => {
+    if (!IS_WEB) return
+    const h = (): void => setAuthed(false)
+    window.addEventListener('bf-unauthorized', h)
+    return () => window.removeEventListener('bf-unauthorized', h)
+  }, [])
+
+  if (IS_WEB && !authed) return <LoginScreen onDone={onLogin} />
+  return <AuthedApp />
+}
+
+function AuthedApp(): React.JSX.Element {
   const [info, setInfo] = useState<CoreInfo | null>(null)
   const [profiles, setProfiles] = useState<ProfileView[]>([])
   const [groups, setGroups] = useState<Group[]>([])
@@ -124,6 +141,13 @@ export default function App(): React.JSX.Element {
         extensionCount={extensions.length}
         info={info}
         apiInfo={apiInfo}
+        onLogout={
+          IS_WEB
+            ? () => {
+                void api.logout().finally(() => window.location.reload())
+              }
+            : undefined
+        }
       />
       <main className="main">
         {page === 'profiles' && (

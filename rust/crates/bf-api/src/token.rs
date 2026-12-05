@@ -35,8 +35,25 @@ pub fn app_data_dir(app_name: &str) -> PathBuf {
     data_dir_for(app_name, std::env::consts::OS, &|k| std::env::var(k).ok(), &home_dir())
 }
 
+/// Thư mục dữ liệu của `bf server` trên Linux.
+pub const SERVER_DATA_DIR: &str = "/var/lib/browser-fingerprint";
+
+/// Trên Linux, thư mục của `bf server` được ưu tiên khi nó đã tồn tại; không thì dùng `fallback`.
+fn linux_default_dir(exists: &dyn Fn(&Path) -> bool, fallback: PathBuf) -> PathBuf {
+    if exists(Path::new(SERVER_DATA_DIR)) {
+        PathBuf::from(SERVER_DATA_DIR)
+    } else {
+        fallback
+    }
+}
+
 pub fn default_data_dir() -> PathBuf {
-    app_data_dir(APP_DIR_NAME)
+    let dir = app_data_dir(APP_DIR_NAME);
+    if cfg!(target_os = "linux") {
+        linux_default_dir(&|p| p.is_dir(), dir)
+    } else {
+        dir
+    }
 }
 
 pub fn token_path(data_dir: &Path) -> PathBuf {
@@ -127,4 +144,16 @@ pub fn load_or_create_token(file: &Path) -> Result<String, String> {
 /// Phía CLI và MCP: chỉ đọc. Không bao giờ tạo file, không bao giờ đưa nội dung file vào thông báo lỗi.
 pub fn read_token(file: &Path) -> Result<String, String> {
     read_valid(file).ok_or_else(|| format!("Không đọc được token của API tại {}. Hãy mở app Browser Fingerprint ít nhất một lần.", file.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_server_dir_preferred_when_present() {
+        let fallback = || PathBuf::from("/home/u/.config/Browser Fingerprint");
+        assert_eq!(linux_default_dir(&|p| p == Path::new(SERVER_DATA_DIR), fallback()), PathBuf::from(SERVER_DATA_DIR));
+        assert_eq!(linux_default_dir(&|_| false, fallback()), fallback());
+    }
 }

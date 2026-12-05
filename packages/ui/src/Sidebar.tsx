@@ -2,6 +2,7 @@ import type { CoreInfo } from './types'
 import {
   IconFingerprint,
   IconFolders,
+  IconLogout,
   IconPuzzle,
   IconSettings,
   IconUsers,
@@ -21,6 +22,8 @@ interface Props {
   extensionCount: number
   info: CoreInfo
   apiInfo: ApiStatus | null
+  /** Chỉ có ở bản web. */
+  onLogout?: () => void
 }
 
 export function Sidebar({
@@ -31,7 +34,8 @@ export function Sidebar({
   groupCount,
   extensionCount,
   info,
-  apiInfo
+  apiInfo,
+  onLogout
 }: Props): React.JSX.Element {
   const item = (
     id: Page,
@@ -85,6 +89,12 @@ export function Sidebar({
       {item('extensions', 'Extension', IconPuzzle, <span className="count">{extensionCount}</span>)}
       <div className="sidebar-spacer" />
       {item('settings', 'Cài đặt', IconSettings)}
+      {onLogout && (
+        <button className="nav-item" onClick={onLogout}>
+          <IconLogout size={17} stroke={1.75} />
+          Đăng xuất
+        </button>
+      )}
       <div className="sidebar-foot">
         {apiLine}
         <span className="line">Nhân {info.engineVersion}</span>

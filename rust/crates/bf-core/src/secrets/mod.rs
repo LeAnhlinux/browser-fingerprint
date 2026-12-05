@@ -3,6 +3,8 @@ use aes_gcm::aead::{Aead, KeyInit};
 use base64::Engine;
 use std::path::Path;
 
+#[cfg(unix)]
+pub mod keyfile;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
@@ -55,7 +57,7 @@ impl OsCrypt {
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
-            Err(CoreError::Internal("chưa hỗ trợ mã hoá trên hệ điều hành này".into()))
+            Ok(OsCrypt::from_aes256_key(keyfile::load_or_create(&data_dir.join("secret.key"), create)?))
         }
     }
 }
